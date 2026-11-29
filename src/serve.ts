@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Catalog } from "./catalog.js";
+import { messageOf } from "./error-message.js";
 import { passThrough } from "./pass-through.js";
 import type { Anthropic, Body, Enums, LimitsAnswer, LogLine, Routing } from "./services.js";
 import type { ProxySettings } from "./settings.js";
@@ -15,10 +16,6 @@ export interface Proxy {
   readonly limits: LimitsAnswer;
   readonly catalog: Catalog;
   readonly writeLog: (lines: readonly LogLine[]) => void;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function written(response: ServerResponse, body: Body): void {

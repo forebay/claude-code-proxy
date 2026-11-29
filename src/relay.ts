@@ -1,4 +1,5 @@
 import type { ServerResponse } from "node:http";
+import { messageOf } from "./error-message.js";
 import type { Anthropic, Body, Enums, Handle, Provider, ProviderEnums, ProviderNextAnswer, Report } from "./services.js";
 import { headersOf } from "./wire.js";
 
@@ -104,7 +105,7 @@ export class Relay {
 }
 
 function nextOf(provider: Provider, stream: unknown, enums: ProviderEnums): Promise<ProviderNextAnswer> {
-  return provider.next({ stream }).catch((error: unknown) => ({ kind: enums.forebay_provider_next_kind.FOREBAY_PROVIDER_NEXT_FAILURE, failure: error instanceof Error ? error.message : String(error) }));
+  return provider.next({ stream }).catch((error: unknown) => ({ kind: enums.forebay_provider_next_kind.FOREBAY_PROVIDER_NEXT_FAILURE, failure: messageOf(error) }));
 }
 
 /** Frees the stream through the contract's `release_stream` when the provider offers it, or a handle's own release. */
