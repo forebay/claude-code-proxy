@@ -33,7 +33,9 @@ capability by id through its context, and reads its settings and writes its log 
 `plugin.json`'s `config.defaults` hold `upstream`, `proxy.port` (34567) and the placeholder credential
 `proxy.placeholderAuthorization`, and the routing profile under `routing`: the tier source provider, tier order and
 fallback, the tier pattern, the native model pattern, the default limits and the login command the no-model reply
-names. A stored model map goes under `routing.modelMap`, each slot a list of `{provider, model}`.
+names. A stored model map goes under `routing.modelMap`, each slot a list of `{provider, model}`. `settings` declares
+each of those defaults by its dotted key, with its type, its layer (portable) and its label, which is what
+spisor-interface lists as the proxy's settings.
 
 The proxy owns its placeholder. `frontDoor.placeholderAuthorization` names that setting, and spisor-host's runtime
 reads it when the proxy serves as Claude Code's front door, handing Claude Code the token after the loader standard's

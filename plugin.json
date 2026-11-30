@@ -35,6 +35,19 @@
       }
     }
   },
+  "settings": {
+    "upstream": {"type": "text", "layer": "portable", "label": "Upstream URL"},
+    "proxy.port": {"type": "number", "layer": "portable", "label": "Port the proxy listens on"},
+    "proxy.placeholderAuthorization": {"type": "text", "layer": "portable", "label": "Placeholder authorization Claude Code is handed"},
+    "routing.tierSourceProvider": {"type": "text", "layer": "portable", "label": "Provider whose models name the tiers"},
+    "routing.tierOrder": {"type": "list", "layer": "portable", "label": "Tier order"},
+    "routing.tierFallback": {"type": "list", "layer": "portable", "label": "Tier fallback order"},
+    "routing.tierRegex": {"type": "text", "layer": "portable", "label": "Pattern reading a model's tier"},
+    "routing.nativeModelPattern": {"type": "text", "layer": "portable", "label": "Pattern of models the upstream serves"},
+    "routing.defaultContext": {"type": "number", "layer": "portable", "label": "Default context window"},
+    "routing.defaultOutput": {"type": "number", "layer": "portable", "label": "Default output limit"},
+    "routing.loginCommand": {"type": "text", "layer": "portable", "label": "Login command named in a refusal"}
+  },
   "frontDoor": {
     "placeholderAuthorization": "setting:proxy.placeholderAuthorization"
   },
