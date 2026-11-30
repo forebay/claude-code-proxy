@@ -35,6 +35,9 @@
       }
     }
   },
+  "frontDoor": {
+    "placeholderAuthorization": "setting:proxy.placeholderAuthorization"
+  },
   "access": [
     { "kind": "port", "target": "setting:proxy.port", "mode": "listen", "why": "Claude Code sends its requests to the proxy here" },
     { "kind": "network", "target": "setting:upstream", "mode": "connect", "why": "a request no provider serves passes through to the upstream" }
