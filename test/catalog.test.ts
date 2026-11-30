@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Catalog } from "../src/catalog.js";
-import type { CatalogEventAnswer, LogLine, Provider, Routing, RoutingEnums, RoutingProfile } from "../src/services.js";
+import type { CatalogEventAnswer, CatalogEventArgument, LogLine, Provider, Routing, RoutingEnums, RoutingProfile } from "../src/services.js";
 
 interface Pending {
   resolve(answer: CatalogEventAnswer): void;
@@ -65,5 +65,25 @@ describe("the catalog's I/O around its release", () => {
     expect(asks).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
     expect(handleReleases.count).toBe(1);
+  });
+});
+
+describe("the catalog's answer for a provider whose models were refused", () => {
+  it("reports a null rejection as a failed answer whose message is its text", async () => {
+    const pending: Pending[] = [];
+    const events: CatalogEventArgument[] = [];
+    const routing = heldRouting(pending, { count: 0 });
+    const held = routing.catalog_event.bind(routing);
+    routing.catalog_event = (input) => (events.push(input.argument), held(input));
+    const provider = { models: () => Promise.reject(null) } as unknown as Provider;
+    const catalog = await Catalog.opened({ providers: () => [provider], routing, enums: ENUMS, profile: {} as RoutingProfile, settings: {}, writeLog: () => undefined, now: () => 0 });
+
+    const reading = catalog.current().catch((error: unknown) => error);
+    pending[0]!.resolve(ASKING_ANSWER);
+    await settledOrHung(new Promise(() => undefined));
+
+    expect(events[1]).toMatchObject({ kind: ENUMS.forebay_catalog_event_kind.FOREBAY_CATALOG_ANSWERED, implementation: "implementation-1", failed: 1, message: "null" });
+    catalog.release();
+    await reading;
   });
 });
