@@ -46,7 +46,13 @@
     "routing.nativeModelPattern": {"type": "text", "layer": "portable", "label": "Pattern of models the upstream serves"},
     "routing.defaultContext": {"type": "number", "layer": "portable", "label": "Default context window"},
     "routing.defaultOutput": {"type": "number", "layer": "portable", "label": "Default output limit"},
-    "routing.loginCommand": {"type": "text", "layer": "portable", "label": "Login command named in a refusal"}
+    "routing.loginCommand": {"type": "text", "layer": "portable", "label": "Login command named in a refusal"},
+    "routing.modelMap": {
+      "type": "structured",
+      "layer": "portable",
+      "label": "Model map: each tier's chain of providers and models",
+      "shape": {"record": {"list": {"fields": {"provider": "non-empty-text", "model": "non-empty-text", "name": "text"}, "required": ["provider", "model"]}}}
+    }
   },
   "frontDoor": {
     "placeholderAuthorization": "setting:proxy.placeholderAuthorization",
