@@ -49,7 +49,8 @@
     "routing.loginCommand": {"type": "text", "layer": "portable", "label": "Login command named in a refusal"}
   },
   "frontDoor": {
-    "placeholderAuthorization": "setting:proxy.placeholderAuthorization"
+    "placeholderAuthorization": "setting:proxy.placeholderAuthorization",
+    "modelMap": "setting:routing.modelMap"
   },
   "access": [
     { "kind": "port", "target": "setting:proxy.port", "mode": "listen", "why": "Claude Code sends its requests to the proxy here" },
