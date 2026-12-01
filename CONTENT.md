@@ -40,7 +40,9 @@ spisor-interface lists as the proxy's settings.
 The proxy owns its placeholder. `frontDoor.placeholderAuthorization` names that setting, and spisor-host's runtime
 reads it when the proxy serves as Claude Code's front door, handing Claude Code the token after the loader standard's
 `authorizationPrefix` as `ANTHROPIC_AUTH_TOKEN`; so the value the proxy drops on a pass-through and the value Claude
-Code sends are one setting.
+Code sends are one setting. `frontDoor.modelMap` names `routing.modelMap` the same way: the runtime hands Claude Code
+each stored slot's first model under the model variables the loader standard declares, so the models Claude Code
+offers are the ones the user mapped, and a user who stored no map is handed none.
 
 ## Testing
 
