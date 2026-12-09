@@ -69,13 +69,26 @@ function cancelCall(provider: Provider, token: bigint): void {
     .catch(() => undefined);
 }
 
+/**
+ * The request the provider is handed: the model the step chose and, when the client named no maximum, the model's
+ * output limit the step answered, since a format such as Anthropic's requires one.
+ */
+function requestFor(exchange: Exchange, answer: StepAnswer): Record<string, unknown> {
+  const request: Record<string, unknown> = { ...exchange.request.ir, model: answer.model! };
+  if (request.has_max_tokens !== 1 && answer.has_output === 1 && answer.output !== undefined) {
+    request.has_max_tokens = 1;
+    request.max_tokens = answer.output;
+  }
+  return request;
+}
+
 /** Serves the request through `provider`, cancelling the call by its token if the client goes while it runs. */
-async function handled(exchange: Exchange, provider: Provider, model: string): Promise<ProviderHandleAnswer> {
+async function handled(exchange: Exchange, provider: Provider, request: Record<string, unknown>): Promise<ProviderHandleAnswer> {
   const token = drawnToken();
   const cancel = (): void => cancelCall(provider, token);
   exchange.signal.addEventListener("abort", cancel, { once: true });
   try {
-    return await provider.handle({ argument: { request: { ...exchange.request.ir, model }, headers: exchange.request.headers, token } });
+    return await provider.handle({ argument: { request, headers: exchange.request.headers, token } });
   } catch (error) {
     return { kind: exchange.walker.enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_THROWN, message: messageOf(error) };
   } finally {
@@ -95,7 +108,7 @@ function failureReport(failure: NonNullable<ProviderHandleAnswer["failure"]>, en
  */
 async function called(exchange: Exchange, answer: StepAnswer): Promise<Report | undefined> {
   const provider = exchange.snapshot.byName.get(answer.provider!)!;
-  const served = await handled(exchange, provider, answer.model!);
+  const served = await handled(exchange, provider, requestFor(exchange, answer));
   const { enums } = exchange.walker;
   if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_RESPONSE) {
     const body = await exchange.walker.anthropic.encode_response({ argument: { response: served.response } });

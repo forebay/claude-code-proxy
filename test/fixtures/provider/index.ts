@@ -29,6 +29,7 @@ interface Probe {
   cancelled: number;
   readonly handledTokens: bigint[];
   readonly cancelledTokens: bigint[];
+  readonly handledMaxTokens: (bigint | number | null)[];
 }
 
 const TEXT = 1;
@@ -128,7 +129,9 @@ export default {
     const activateDelay = Number(await optionalText(config, "activateDelay"));
     const firstAskDelay = Number(await optionalText(config, "firstAskDelay"));
     const firstAskModel = (await optionalText(config, "firstAskModel")) ?? model;
-    const probe: Probe = { released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [] };
+    const output = await optionalText(config, "output");
+    const limits = output === undefined ? {} : { has_output: 1, output: Number(output) };
+    const probe: Probe = { released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [] };
     const waiting = new Map<bigint, () => void>();
     let asks = 0;
     context.services.register(context.service(`${name}:probe`), probe);
@@ -142,12 +145,13 @@ export default {
         const delay = first && firstAskDelay > 0 ? firstAskDelay : modelsDelay;
         if (delay > 0) await waited(delay);
         const id = first ? firstAskModel : model;
-        const models = asks < emptyUntilAsk ? [] : [{ id, name: id }];
+        const models = asks < emptyUntilAsk ? [] : [{ id, name: id, ...limits }];
         return { provider: { provider: name, models, has_ranking: 0, default_model: model } };
       },
-      async handle(input: { argument: { request: { model: string }; token: bigint } }) {
+      async handle(input: { argument: { request: { model: string; has_max_tokens?: number; max_tokens?: bigint | number }; token: bigint } }) {
         const { request, token } = input.argument;
         probe.handledTokens.push(token);
+        probe.handledMaxTokens.push(request.has_max_tokens === 1 ? request.max_tokens ?? null : null);
         if (mode === "hang-handle") return hungUntilCancelled(waiting, token, name);
         return handled(mode, name, request);
       },
