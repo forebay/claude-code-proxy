@@ -79,6 +79,7 @@ interface CallProbe {
   readonly cancelled: number;
   readonly handledTokens: readonly bigint[];
   readonly cancelledTokens: readonly bigint[];
+  readonly handledMaxTokens: readonly (bigint | number | null)[];
 }
 
 interface Change {
@@ -314,6 +315,17 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(tokens).toHaveLength(2);
     expect(tokens[0]).not.toBe(tokens[1]);
     expect(probe()?.cancelled).toBe(0);
+  }, RUN_BOUND);
+
+  it("hands a request naming no maximum the model's output limit, and keeps one the client named", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain", { output: "321" })]);
+    const probe = (): CallProbe | undefined => run.host.service("alpha", "alpha:probe");
+
+    await sent(port, { path: "/v1/messages", body: JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "hi" }] }) });
+    await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    expect(probe()?.handledMaxTokens.map((limit) => (limit === null ? null : Number(limit)))).toEqual([321, 16]);
   }, RUN_BOUND);
 
   it("names the loader's login command when no provider offers the model", async () => {
