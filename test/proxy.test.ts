@@ -76,6 +76,8 @@ async function listening(port: number): Promise<void> {
 
 /** What the test provider records of the calls made to it. */
 interface CallProbe {
+  readonly released: number;
+  readonly releasedWhileReading: number;
   readonly cancelled: number;
   readonly handledTokens: readonly bigint[];
   readonly cancelledTokens: readonly bigint[];
@@ -301,6 +303,48 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     await expect.poll(() => probe()?.cancelled, { timeout: 5_000 }).toBe(1);
     expect(typeof probe()?.handledTokens[0]).toBe("bigint");
     expect(probe()?.cancelledTokens).toEqual(probe()?.handledTokens);
+  }, RUN_BOUND);
+
+  it.each([
+    ["while its stream's next waits", "hang-next"],
+    ["between the events of its stream", "endless"],
+  ])("cancels a call %s when the client goes away, and then releases the stream", async (_when, mode) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", mode)]);
+    const probe = (): CallProbe | undefined => run.host.service("alpha", "alpha:probe");
+
+    await abandonedAfterFirstBytes(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
+
+    await expect.poll(() => probe()?.released, { timeout: 5_000 }).toBe(1);
+    expect(probe()?.releasedWhileReading).toBe(0);
+    expect(probe()?.cancelledTokens).toEqual(probe()?.handledTokens);
+  }, RUN_BOUND);
+
+  it("cancels a call whose stream has no event yet when the client goes away, and then releases the stream", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "hang-first-next")]);
+    const probe = (): CallProbe | undefined => run.host.service("alpha", "alpha:probe");
+
+    const request = pending(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
+    await expect.poll(() => probe()?.handledTokens.length, { timeout: 10_000 }).toBe(1);
+    await waited(200);
+    expect(probe()?.cancelled).toBe(0);
+    await request.abandon();
+
+    await expect.poll(() => probe()?.released, { timeout: 5_000 }).toBe(1);
+    expect(probe()?.releasedWhileReading).toBe(0);
+    expect(probe()?.cancelledTokens).toEqual(probe()?.handledTokens);
+  }, RUN_BOUND);
+
+  it("cancels no call whose stream it read to its end", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "stream")]);
+    const probe = (): CallProbe | undefined => run.host.service("alpha", "alpha:probe");
+
+    await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
+
+    await expect.poll(() => probe()?.released, { timeout: 5_000 }).toBe(1);
+    expect(probe()?.cancelled).toBe(0);
   }, RUN_BOUND);
 
   it("hands each call to a provider a token of its own", async () => {

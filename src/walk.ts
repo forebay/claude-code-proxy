@@ -82,17 +82,26 @@ function requestFor(exchange: Exchange, answer: StepAnswer): Record<string, unkn
   return request;
 }
 
-/** Serves the request through `provider`, cancelling the call by its token if the client goes while it runs. */
-async function handled(exchange: Exchange, provider: Provider, request: Record<string, unknown>): Promise<ProviderHandleAnswer> {
+/**
+ * Performs `call` under a token of its own, which `provider` is asked to cancel if the client goes before `call`
+ * settled, its stream released by then: a `next` that waits for the provider ends only so.
+ */
+async function underToken<Answer>(exchange: Exchange, provider: Provider, call: (token: bigint) => Promise<Answer>): Promise<Answer> {
   const token = drawnToken();
   const cancel = (): void => cancelCall(provider, token);
   exchange.signal.addEventListener("abort", cancel, { once: true });
   try {
+    return await call(token);
+  } finally {
+    exchange.signal.removeEventListener("abort", cancel);
+  }
+}
+
+async function handled(exchange: Exchange, provider: Provider, request: Record<string, unknown>, token: bigint): Promise<ProviderHandleAnswer> {
+  try {
     return await provider.handle({ argument: { request, headers: exchange.request.headers, token } });
   } catch (error) {
     return { kind: exchange.walker.enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_THROWN, message: messageOf(error) };
-  } finally {
-    exchange.signal.removeEventListener("abort", cancel);
   }
 }
 
@@ -106,9 +115,13 @@ function failureReport(failure: NonNullable<ProviderHandleAnswer["failure"]>, en
  * Calls the provider step named, one of the providers this walk handed `step`, and answers the report of how it went,
  * or undefined once the client went away.
  */
-async function called(exchange: Exchange, answer: StepAnswer): Promise<Report | undefined> {
+function called(exchange: Exchange, answer: StepAnswer): Promise<Report | undefined> {
   const provider = exchange.snapshot.byName.get(answer.provider!)!;
-  const served = await handled(exchange, provider, requestFor(exchange, answer));
+  return underToken(exchange, provider, async (token) => answered(exchange, provider, await handled(exchange, provider, requestFor(exchange, answer), token)));
+}
+
+/** Hands the client what the provider served, a stream to its end and released. */
+async function answered(exchange: Exchange, provider: Provider, served: ProviderHandleAnswer): Promise<Report | undefined> {
   const { enums } = exchange.walker;
   if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_RESPONSE) {
     const body = await exchange.walker.anthropic.encode_response({ argument: { response: served.response } });

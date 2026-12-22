@@ -24,7 +24,7 @@ export class Relay {
    * `step`, or undefined once the client went away.
    *
    * @implNote A stream is read by one thread at a time, so once the client went away the stream is released only
-   * after the `next` still running on it has settled, and no `next` follows.
+   * after the `next` still running on it has settled, which the cancelled call makes soon, and no `next` follows.
    */
   async relayed(provider: Provider, stream: unknown): Promise<Report | undefined> {
     let pending: Promise<ProviderNextAnswer> | undefined;

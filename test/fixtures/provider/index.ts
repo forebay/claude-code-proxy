@@ -13,8 +13,14 @@ interface Context {
   readonly services: { get(service: unknown): unknown; register(service: unknown, object: object): unknown };
 }
 
-/** A stream the test provider answers: its events, how it ends, how long its last `next` waits, and whether one runs. */
+/**
+ * A stream the test provider answers: its call's token, its events, how it ends, how long its last `next` waits or that
+ * it waits until its token is cancelled, how long each earlier one does, and whether one runs.
+ */
 interface Stream {
+  readonly token: bigint;
+  readonly hangs: boolean;
+  readonly eventMilliseconds: number;
   readonly events: object[];
   readonly failure: string | undefined;
   readonly hangMilliseconds: number;
@@ -68,11 +74,11 @@ function streamed(model: string, text: string): object[] {
   ];
 }
 
-function stream(events: object[], failure: string | undefined, hangMilliseconds = 0): object {
-  return { kind: STREAM, stream: { events, failure, hangMilliseconds, reading: false } satisfies Stream };
+function stream(events: object[], failure: string | undefined, more: Partial<Stream> = {}): object {
+  return { kind: STREAM, stream: { token: 0n, hangs: false, eventMilliseconds: 0, events, failure, hangMilliseconds: 0, reading: false, ...more } satisfies Stream };
 }
 
-function handled(mode: string, name: string, request: { model: string }): object {
+function handled(mode: string, name: string, request: { model: string }, token: bigint): object {
   if (mode === "plain") {
     return { kind: RESPONSE, response: { id: "msg_test", model: request.model, stop_reason: "end_turn", content: [{ kind: 1, text: `served by ${name}` }] } };
   }
@@ -86,16 +92,19 @@ function handled(mode: string, name: string, request: { model: string }): object
   }
   if (mode === "stream") return stream(streamed(request.model, `streamed by ${name}`), undefined);
   if (mode === "stream-fails-first") return stream([], `${name} broke before its first event`);
-  if (mode === "hang") return stream(streamed(request.model, "first").slice(0, 3), undefined, 500);
+  if (mode === "hang") return stream(streamed(request.model, "first").slice(0, 3), undefined, { hangMilliseconds: 500 });
+  if (mode === "hang-next") return stream(streamed(request.model, "first").slice(0, 3), undefined, { token, hangs: true });
+  if (mode === "hang-first-next") return stream([], undefined, { token, hangs: true });
+  if (mode === "endless") return stream(Array.from({ length: 1_000 }, () => ({ kind: 3, index: 0, text: "on" })), undefined, { token, eventMilliseconds: 20 });
   return stream(streamed(request.model, "partial").slice(0, 3), `${name} broke mid stream`);
 }
 
 /**
- * Waits until `cancel` names `token`, then answers the call thrown.
+ * Waits until `cancel` names `token`, answering whether it did.
  * @implNote The wait is bounded, as a provider bounds its upstream wait, so a consumer that never cancels cannot hang
  * the host's stop.
  */
-async function hungUntilCancelled(waiting: Map<bigint, () => void>, token: bigint, name: string): Promise<object> {
+async function cancelledWhile(waiting: Map<bigint, () => void>, token: bigint): Promise<boolean> {
   const cancelled = await new Promise<boolean>((resolve) => {
     const bound = setTimeout(() => resolve(false), HANG_BOUND_MILLISECONDS);
     waiting.set(token, () => {
@@ -104,15 +113,27 @@ async function hungUntilCancelled(waiting: Map<bigint, () => void>, token: bigin
     });
   });
   waiting.delete(token);
+  return cancelled;
+}
+
+async function hungUntilCancelled(waiting: Map<bigint, () => void>, token: bigint, name: string): Promise<object> {
+  const cancelled = await cancelledWhile(waiting, token);
   return { kind: THROWN, message: cancelled ? `${name} was cancelled` : `${name} was never cancelled` };
 }
 
 /** @implNote A hanging stream's last `next` settles on its own after its wait, as a provider bounds its upstream wait. */
-async function next(input: { stream: Stream }): Promise<object> {
-  const { stream } = input;
+async function next(waiting: Map<bigint, () => void>, stream: Stream): Promise<object> {
   const event = stream.events.shift();
-  if (event !== undefined) return { kind: EVENT, event };
+  if (event !== undefined) {
+    if (stream.eventMilliseconds > 0) await waited(stream.eventMilliseconds);
+    return { kind: EVENT, event };
+  }
   stream.reading = true;
+  if (stream.hangs) {
+    const cancelled = await cancelledWhile(waiting, stream.token);
+    stream.reading = false;
+    return { kind: STREAM_FAILED, failure: cancelled ? "the stream was cancelled" : "the stream was never cancelled" };
+  }
   await waited(stream.hangMilliseconds);
   stream.reading = false;
   return stream.failure === undefined ? { kind: END } : { kind: STREAM_FAILED, failure: stream.failure };
@@ -153,9 +174,11 @@ export default {
         probe.handledTokens.push(token);
         probe.handledMaxTokens.push(request.has_max_tokens === 1 ? request.max_tokens ?? null : null);
         if (mode === "hang-handle") return hungUntilCancelled(waiting, token, name);
-        return handled(mode, name, request);
+        return handled(mode, name, request, token);
       },
-      next,
+      next(input: { stream: Stream }) {
+        return next(waiting, input.stream);
+      },
       async cancel(input: { argument: { token: bigint } }) {
         const { token } = input.argument;
         probe.cancelled += 1;
