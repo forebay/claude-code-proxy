@@ -91,7 +91,7 @@ async function started(context: PluginContext): Promise<Running> {
   const catalog = await Catalog.opened({ providers, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, writeLog, now: Date.now });
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(providerType, () => catalog.noticed());
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, writeLog };
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     proxy.port = await listening(routing, settings, server);

@@ -279,12 +279,12 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain")]);
 
-    const answer = await sent(port, { method: "POST", path: "/api/event_logging/batch?beta=true", headers: { authorization: "Bearer sk-ant-loader-proxy" }, body: MESSAGES });
+    const answer = await sent(port, { method: "GET", path: "/api/oauth/profile?beta=true", headers: { authorization: "Bearer sk-ant-loader-proxy" } });
 
     expect(answer.status, answer.body).toBe(200);
     expect(answer.headers["x-upstream"]).toBe("fake");
     expect(upstream.received).toHaveLength(1);
-    expect(upstream.received[0]).toMatchObject({ method: "POST", url: "/api/event_logging/batch?beta=true", body: MESSAGES });
+    expect(upstream.received[0]).toMatchObject({ method: "GET", url: "/api/oauth/profile?beta=true", body: "" });
     expect(upstream.received[0]?.headers.authorization).toBeUndefined();
   }, RUN_BOUND);
 
@@ -295,7 +295,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain")]);
 
-    const answer = await sent(port, { method: "POST", path: "/api/event_logging/batch", headers: { "x-api-key": key }, body: MESSAGES });
+    const answer = await sent(port, { method: "GET", path: "/api/oauth/profile", headers: { "x-api-key": key } });
 
     expect(answer.status, answer.body).toBe(200);
     expect(upstream.received).toHaveLength(1);
@@ -306,7 +306,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain")]);
 
-    await sent(port, { method: "POST", path: "/api/event_logging/batch", headers: { "x-api-key": "sk-ant-own-key" }, body: MESSAGES });
+    await sent(port, { method: "GET", path: "/api/oauth/profile", headers: { "x-api-key": "sk-ant-own-key" } });
 
     expect(upstream.received[0]?.headers["x-api-key"]).toBe("sk-ant-own-key");
   }, RUN_BOUND);
@@ -464,18 +464,18 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(listedIds((await change.first).body)).toEqual([MODEL, "claude-haiku-4-5"]);
   }, RUN_BOUND);
 
-  it("keeps the newer round's models when the superseded round's answer for the same provider lands later", async () => {
+  it("counts the answer a provider still owed the superseded round, asking it once", async () => {
     const change = await changedDuringARound({ firstAskDelay: "2500", firstAskModel: "claude-opus-4-1", modelsDelay: "300" }, { modelsDelay: "300" });
     await change.first;
     await waited(2_500);
     const after = await sent(change.port, { method: "GET", path: "/v1/models" });
 
     expect(change.sentBeforeTheChange).toBe(true);
-    expect(listedIds(change.second.body)).toEqual([MODEL, "claude-haiku-4-5"]);
-    expect(listedIds(after.body)).toEqual([MODEL, "claude-haiku-4-5"]);
+    expect(listedIds(change.second.body)).toEqual(["claude-opus-4-1", "claude-haiku-4-5"]);
+    expect(listedIds(after.body)).toEqual(["claude-opus-4-1", "claude-haiku-4-5"]);
   }, RUN_BOUND);
 
-  it("keeps the newer round's answer and slots when a round its budget closed answers late for a provider both ask", async () => {
+  it("counts the answer a provider owed a round its budget closed, while the next one waits for it", async () => {
     const change = await changedDuringARound({ firstAskDelay: "4000", firstAskModel: "claude-opus-4-1", modelsDelay: "300" }, { activateDelay: "2600", modelsDelay: "300" });
     const first = await change.first;
     await waited(1_800);
@@ -484,8 +484,8 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
 
     expect(change.sentBeforeTheChange).toBe(true);
     expect(listedIds(first.body)).toEqual([]);
-    expect(listedIds(change.second.body)).toEqual([MODEL, "claude-haiku-4-5"]);
-    expect(listedIds(after.body)).toEqual([MODEL, "claude-haiku-4-5"]);
+    expect(listedIds(change.second.body)).toEqual(["claude-opus-4-1", "claude-haiku-4-5"]);
+    expect(listedIds(after.body)).toEqual(["claude-opus-4-1", "claude-haiku-4-5"]);
     expect(haiku.status, haiku.body).toBe(200);
     expect(JSON.parse(haiku.body)).toMatchObject({ content: [{ type: "text", text: "served by zulu" }] });
   }, RUN_BOUND);
@@ -768,6 +768,38 @@ describe("what the proxy sends upstream", () => {
     expect(Date.now() - begun).toBeGreaterThan(1_400);
   }, RUN_BOUND);
 
+  it("is no reason to refuse a provider that takes five seconds to answer while requests keep coming", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain", { modelsDelay: "5000" })]);
+    const probe = run.host.service<{ asks: number }>("alpha", "alpha:probe")!;
+
+    const begun = Date.now();
+    let answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    while (answer.status !== 200 && Date.now() - begun < 15_000) {
+      expect(answer.body).toContain("has not answered yet");
+      await waited(1_500);
+      answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    }
+
+    expect(answer.body).toContain("served by alpha");
+    expect(Date.now() - begun).toBeLessThan(9_000);
+    expect(probe.asks).toBe(1);
+  }, RUN_BOUND);
+
+  it("is told of in the log once another of two providers of one unmapped model serves it", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain", { modelsDelay: "1500" }), providerInstall("beta", "plain")]);
+
+    const first = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    await waited(2_000);
+    const later = [await sent(port, { path: "/v1/messages", body: MESSAGES }), await sent(port, { path: "/v1/messages", body: MESSAGES })];
+    await run.host.stop();
+
+    expect(first.body).toContain("served by beta");
+    for (const answer of later) expect(answer.body).toContain("served by alpha");
+    expect(loggedIn(run.home).split(`alpha serves ${MODEL}, which beta served before`).length - 1).toBe(1);
+  }, RUN_BOUND);
+
   it("is no model another provider offers while the one it is mapped to has not answered", async () => {
     const port = await freePort();
     await started([proxyInstall(port, mapped({ sonnet: "beta/other-model" })), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "other-model", modelsDelay: "1000" })]);
@@ -809,7 +841,7 @@ describe("what the proxy sends upstream", () => {
       { method: "GET", path: "/v1/messages", headers: { "transfer-encoding": "chunked" }, body: MESSAGES },
       { method: "GET", path: "/v1/messages?prompt=hi" },
       { path: "/%2576%31/%256dessages", body: MESSAGES },
-      ...["/v1alpha/chat", "/chat/completions", "/", "/api/claude_cli_feedback"].map((path) => ({ path, body: MESSAGES })),
+      ...["/v1alpha/chat", "/chat/completions", "/", "/api/claude_cli_feedback", "/api/event_logging/batch", "/api/oauth/account/settings"].map((path) => ({ path, body: MESSAGES })),
     ];
 
     for (const what of asked) expect((await sent(port, what)).status, `${what.path} ${JSON.stringify(what)}`).toBe(400);
@@ -892,10 +924,10 @@ describe("what the proxy sends upstream", () => {
     const port = await freePort();
     await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain")]);
 
-    const event = await sent(port, { path: "/api/event_logging/batch", body: "{}" });
+    const hello = await sent(port, { method: "HEAD", path: "/api/hello" });
     const read = await sent(port, { method: "GET", path: "/api/oauth/profile" });
 
-    expect(event.headers["x-upstream"]).toBe("fake");
+    expect(hello.headers["x-upstream"]).toBe("fake");
     expect(read.headers["x-upstream"]).toBe("fake");
   }, RUN_BOUND);
 });

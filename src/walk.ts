@@ -13,6 +13,8 @@ export interface Walker {
   readonly enums: Enums;
   readonly settings: ProxySettings;
   readonly catalog: Catalog;
+  /** The provider that last answered each model asked for, which C reads to tell when it changes. */
+  readonly servedBy: Map<string, string>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
   readonly passThrough: () => Promise<void>;
   readonly estimateTokens: () => Promise<void>;
@@ -42,7 +44,8 @@ interface Exchange {
 }
 
 function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArgument {
-  const { settings } = exchange.walker;
+  const { settings, servedBy } = exchange.walker;
+  const before = servedBy.get(exchange.request.model ?? "");
   return {
     providers: exchange.snapshot.names,
     profile: settings.profile,
@@ -54,6 +57,7 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
     refreshed: exchange.refreshed ? 1 : 0,
     login_command: settings.loginCommand,
     settings_file: settings.settingsFile,
+    ...(before === undefined ? {} : { served_by: before }),
     ...(walk === undefined ? {} : { walk }),
     ...(report === undefined ? {} : { report }),
   };
@@ -63,6 +67,12 @@ async function stepped(exchange: Exchange, walk?: Handle, report?: Report): Prom
   const answer = await exchange.walker.routing.step({ argument: argumentOf(exchange, walk, report) });
   exchange.walker.writeLog(answer.log);
   return answer;
+}
+
+/** Notes which provider answered the model asked for, once it did. */
+function noteServed(exchange: Exchange, answer: StepAnswer, report: Report): void {
+  const { FOREBAY_REPORT_RESPONSE, FOREBAY_REPORT_STREAMED } = exchange.walker.enums.routing.forebay_report_kind;
+  if (report.kind === FOREBAY_REPORT_RESPONSE || report.kind === FOREBAY_REPORT_STREAMED) exchange.walker.servedBy.set(exchange.request.model ?? "", answer.provider!);
 }
 
 function drawnToken(): bigint {
@@ -211,6 +221,7 @@ export async function walk(walker: Walker, request: Request, response: ServerRes
       }
       const report = await performed(exchange, answer);
       if (report === undefined || answer.walk === undefined) break;
+      noteServed(exchange, answer, report);
       const previous = answer;
       answer = await stepped(exchange, previous.walk, report);
       previous.walk?.release();

@@ -47,7 +47,7 @@ uses the provider for them.
 
 A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
 the log says; a batch and any other prompt is a 400 but in that one case, and so is every other request that came with a
-body but the few writes `route_request` lets pass; a map that cannot be read makes all of them a 503 saying why. In that
+body and every other write; a map that cannot be read makes all of them a 503 saying why. In that
 one case `/v1/models`, a lookup and a body C cannot read go upstream too, as without the proxy. `/v1/messages/`, a
 doubled slash and an escaped path are the same request as `/v1/messages`.
 
@@ -57,6 +57,34 @@ answered yet", which another try may end.
 The host tells a plugin nothing of the plugins it was to run beside it, so one that is enabled and did not start, or is
 still to start, looks like one never offered. Through `spisor-host` no request meets that: it starts Claude Code only
 once every enabled plugin runs, and refuses otherwise.
+
+Of two providers that offer a model the user mapped to neither, the first in order serves it, but until it has answered
+which models it serves the other does. The log says once when a model moves (`alpha serves ..., which beta served
+before`); a slot in the model map keeps it at one.
+
+## What goes past the proxy
+
+With a base URL set Claude Code asks it for `HEAD /api/hello`, `/v1/messages` and `/v1/messages/count_tokens` alone
+(observed with 2.1.355). All else it sends straight out, whatever provider serves the models, and no proxy can stop it;
+Claude Code's own settings can:
+
+| what | carries | switched off by |
+| --- | --- | --- |
+| `/feedback`, `/bug`, `/share`, once the user confirms | **the conversation, code included**; to a local archive instead when the session has the proxy's placeholder and no login | `DISABLE_FEEDBACK_COMMAND=1` [1][2][3] |
+| the survey's question whether Anthropic may look at the transcript, on "Yes" | **the whole transcript** | `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1` [1] |
+| usage telemetry, to Anthropic and Datadog | no code, prompt or path, says the documentation; none seen in the batches | `DISABLE_TELEMETRY=1`, which also stops the survey and the feature flags [1][2][4] |
+| feature flags | not documented | `CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1` [2] |
+| the check before a WebFetch | the host name of each page fetched | `skipWebFetchPreflight: true` in `settings.json`, and nothing else [1] |
+| connectors of claude.ai, for a login | what a connector is called with | `ENABLE_CLAUDEAI_MCP_SERVERS=false` [2][4] |
+| updates, release notes, the state of a pull request, whether fast mode is available | not documented | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` [2][3] |
+| signing in and renewing a login | the login | needed [4] |
+
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set to any value, `0` too, switches off the first four rows and the updates
+together, and not the WebFetch check [1][2]. Without the feature flags some features are missing; `env-vars`
+lists them. Error reports are sent only when Claude Code talks to the Claude API directly, so not beside this proxy [1].
+
+Read on 2026-12-22 under `https://code.claude.com/docs/en/`: [1] `data-usage`, [2] `env-vars`, [3]
+`llm-gateway-connect`, [4] `network-config`. The installed 2.1.354 holds each of these names.
 
 ## Configuration
 

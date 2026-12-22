@@ -15,6 +15,7 @@ export interface Proxy {
   readonly port: number;
   readonly limits: LimitsAnswer;
   readonly catalog: Catalog;
+  readonly servedBy: Map<string, string>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
 }
 
@@ -91,7 +92,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const { upstream, placeholderAuthorization } = proxy.settings;
   const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
-  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), estimateTokens };
+  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), estimateTokens };
   await walk(walker, request, response, signal);
 }
 
