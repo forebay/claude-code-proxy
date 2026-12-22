@@ -615,6 +615,30 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(upstream.received).toHaveLength(0);
   }, RUN_BOUND);
 
+  it.each([
+    ["without one", {}, {}],
+    ["with the window the user set for it", { routing: { defaultContext: 128_000 } }, { max_input_tokens: 128_000 }],
+  ])("lists a model whose provider stated no size %s, and one with its sizes as they are", async (_how, settings, sizes) => {
+    const port = await freePort();
+    await started([proxyInstall(port, settings), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "small", context: "32768", output: "4096" })]);
+
+    const listed = await sent(port, { method: "GET", path: "/v1/models" });
+    const looked = await sent(port, { method: "GET", path: `/v1/models/${MODEL}` });
+
+    const silent = { type: "model", id: MODEL, display_name: MODEL, created_at: expect.any(String), ...sizes };
+    expect(JSON.parse(listed.body).data).toEqual([silent, expect.objectContaining({ id: "small", max_input_tokens: 32_768, max_tokens: 4_096 })]);
+    expect(JSON.parse(looked.body)).toEqual(silent);
+  }, RUN_BOUND);
+
+  it("hands a request naming no maximum the default for a model whose provider stated no output limit", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+
+    await sent(port, { path: "/v1/messages", body: JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "hi" }] }) });
+
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledMaxTokens.map(Number)).toEqual([64_000]);
+  }, RUN_BOUND);
+
   it("answers C's 404 for a model id whose escape is malformed", async () => {
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain")]);

@@ -7,7 +7,8 @@ export interface Snapshot {
   readonly byName: ReadonlyMap<string, Provider>;
   readonly catalog: readonly CatalogProvider[];
   readonly slots: readonly Slot[];
-  readonly entries: readonly CatalogModel[];
+  /** The models as a listing tells them. */
+  readonly listed: readonly CatalogModel[];
 }
 
 export interface CatalogOptions {
@@ -34,6 +35,26 @@ function isOutOfMemory(error: unknown, enums: RoutingEnums): boolean {
 
 function timerKey(kind: number, round: number): string {
   return `${kind}:${round}`;
+}
+
+/** Each model as the first provider that offers it stated it, by its id, as C's entries take the first. */
+function statedModels(providers: readonly CatalogProvider[]): Map<string, CatalogModel> {
+  const stated = new Map<string, CatalogModel>();
+  for (const model of providers.flatMap(({ models }) => models ?? [])) if (!stated.has(model.id)) stated.set(model.id, model);
+  return stated;
+}
+
+/**
+ * C's entries as a listing tells them, a size nobody stated left out. C fills an unstated window with the setting, 0
+ * unless the user set one, and an unstated output limit with the number a request is sent with, which is no model's own.
+ */
+function listedModels(entries: readonly CatalogModel[], providers: readonly CatalogProvider[]): CatalogModel[] {
+  const stated = statedModels(providers);
+  return entries.map((entry) => ({
+    ...entry,
+    has_context: Number(entry.context) > 0 ? 1 : 0,
+    has_output: stated.get(entry.id)?.has_output === 1 ? 1 : 0,
+  }));
 }
 
 /**
@@ -125,7 +146,7 @@ export class Catalog {
       const provider = this.#byName.get(implementation);
       if (provider !== undefined) byName.set(names[index]!, provider);
     });
-    return { names, byName, catalog: read.providers, slots: read.slots, entries: read.entries };
+    return { names, byName, catalog: read.providers, slots: read.slots, listed: listedModels(read.entries, read.providers) };
   }
 
   async #requested(kind: number): Promise<void> {

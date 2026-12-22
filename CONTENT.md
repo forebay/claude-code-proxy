@@ -136,6 +136,14 @@ Code sends are one setting. `frontDoor.modelMap` names `routing.modelMap` the sa
 each stored slot's first model under the model variables the loader standard declares, so the models Claude Code
 offers are the ones the user mapped, and a user who stored no map is handed none.
 
+**A size no provider stated is left out of the listing**, `max_input_tokens` and `max_tokens` alike, never filled in with
+one that looks like the model's own: what to assume is the loader's to decide, and spisor-host's launch, which reads
+the listing, takes a missing window as unknown. `routing.defaultContext` is 0 for that reason; a user who sets it has it
+listed for every such model. `routing.defaultOutput` is only what a provider is sent for a request naming no maximum.
+Claude Code itself reads no size from a listing: it asks for one only with
+`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`, and keeps the ids and names alone (observed with 2.1.355). Told nothing
+of the window by a launch, it assumes 1,000,000 tokens for a model it does not know.
+
 ## Testing
 
 `npm test` builds forebay-library's `forebay_library` and spisor/library's `runtime` and test-only `runtime_testing`
