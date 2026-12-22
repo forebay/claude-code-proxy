@@ -54,9 +54,9 @@ function modelIdOf(lookup: string): string {
   }
 }
 
-async function models(proxy: Proxy, response: ServerResponse, lookup: string | undefined, entries: readonly CatalogModel[]): Promise<void> {
-  if (lookup === undefined) written(response, await proxy.anthropic.model_listing({ argument: { models: entries } }));
-  else written(response, await proxy.anthropic.model_lookup({ argument: { models: entries, id: modelIdOf(lookup) } }));
+async function models(proxy: Proxy, response: ServerResponse, lookup: string | undefined, listed: readonly CatalogModel[]): Promise<void> {
+  if (lookup === undefined) written(response, await proxy.anthropic.model_listing({ argument: { models: listed } }));
+  else written(response, await proxy.anthropic.model_lookup({ argument: { models: listed, id: modelIdOf(lookup) } }));
 }
 
 /** A request the proxy answers itself, unless C sends it upstream as it came. */
@@ -79,8 +79,8 @@ async function requestOf(proxy: Proxy, { kind: route, model_id }: RouteAnswer, i
   const operations = proxy.enums.routing.forebay_operation;
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MESSAGES) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_MESSAGE);
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_COUNT_TOKENS) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_COUNT_TOKENS);
-  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (entries) => models(proxy, response, undefined, entries));
-  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP) return answeredHere(proxy, incoming, (entries) => models(proxy, response, model_id!, entries));
+  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (listed) => models(proxy, response, undefined, listed));
+  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP) return answeredHere(proxy, incoming, (listed) => models(proxy, response, model_id!, listed));
   const carriesPrompt = route === kinds.FOREBAY_ANTHROPIC_ROUTE_OTHER_PROMPT;
   return { headers: pairsOf(incoming.headers), model: null, passThrough: !carriesPrompt, operation: carriesPrompt ? operations.FOREBAY_OPERATION_OTHER_PROMPT : operations.FOREBAY_OPERATION_MESSAGE };
 }
