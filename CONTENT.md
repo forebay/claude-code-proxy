@@ -10,8 +10,9 @@ capability by id through its context, and reads its settings and writes its log 
 
 - `src/plugin.ts`: activation; listens where `routing.port` answers for the `proxy.port` setting, and on a failed
   listen is refused with `routing.port`'s own refusal, which the run publishes as the plugin's refusal.
-- `src/serve.ts`: one request: `routing.arrival`, then `anthropic.route_request`; the model routes are answered from
-  the catalog's entries, which `routing.catalog_read` answers, and `anthropic.model_listing` or `model_lookup`, a
+- `src/serve.ts`: one request: `routing.arrival`, then `anthropic.route_request` with whether a body came; what the
+  proxy answers itself, unless C sends it upstream, is a listing or lookup of models, from the catalog's entries through
+  `anthropic.model_listing` or `model_lookup`, and a body C cannot read, with the reply of its decode; a
   messages body and a count of tokens are decoded by `anthropic.decode_request`, and every other request is walked by
   the operation of its route: another prompt, such as a batch, or a pass-through, with the key headers the route names.
 - `src/walk.ts`: the loop, `routing.step` until it answers done, performing each step and reporting how it went.
@@ -24,7 +25,8 @@ capability by id through its context, and reads its settings and writes its log 
 - `src/pass-through.ts`: `routing.pass_through` and `reply_headers`, and `routing.failure` for an unreachable upstream.
 - `src/catalog.ts`: the providers' models, kept by forebay-library's catalog object, which holds the rounds and the
   models; it reports each event through `routing.catalog_event`, performs the asks and sets the timers C names, parks
-  each request on the round C names, and reads the entries through `routing.catalog_read`.
+  each request that waits on the round C names, and reads the entries through `routing.catalog_read`. A listing waits for
+  an open round; any other request reads the catalog as it stands and waits only when a step answers refresh models.
   It reports a provider that joins or leaves at once, so one that comes and goes between two requests counts too.
 - `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`, and the settings file C names to the
   user from its `settings_file`.
@@ -39,13 +41,18 @@ uses the provider for them.
 | the provider that would serve the model | nothing mapped | the model, or any other, mapped |
 | --- | --- | --- |
 | runs | served by it | served by the slot's, or by the default |
-| has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet" | the same, naming it |
+| has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet", and 10 s after it was first asked "has not answered" | the same, naming it |
 | ran in this session and left | 503 "is not running", naming it | the same |
 | was never offered in this session | the upstream | 503 "is not running", naming it |
 
 A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
-the log says; a batch and any other prompt is a 400 but in that one case; a map that cannot be read makes all of them a
-503 saying why. `/v1/messages/`, a doubled slash and an escaped path are the same request as `/v1/messages`.
+the log says; a batch and any other prompt is a 400 but in that one case, and so is every other request that came with a
+body but the few writes `route_request` lets pass; a map that cannot be read makes all of them a 503 saying why. In that
+one case `/v1/models`, a lookup and a body C cannot read go upstream too, as without the proxy. `/v1/messages/`, a
+doubled slash and an escaped path are the same request as `/v1/messages`.
+
+Claude Code repeats a 503 for over a minute without showing it, so each carries `x-should-retry: false` but "has not
+answered yet", which another try may end.
 
 The host tells a plugin nothing of the plugins it was to run beside it, so one that is enabled and did not start, or is
 still to start, looks like one never offered. Through `spisor-host` no request meets that: it starts Claude Code only

@@ -67,11 +67,15 @@ function end(run: Running, provider: string): void {
   run.host.service<{ end(): void }>(provider, `${provider}:probe`)!.end();
 }
 
-/** Expects the refusal, in Claude Code's format, whose message holds `why` and a way out. */
+/**
+ * Expects the refusal, in Claude Code's format, whose message holds `why` and a way out, and which Claude Code is told
+ * not to repeat unless a provider may still answer.
+ */
 function expectRefused(answer: Answer, why: string): void {
   expect(answer.status, answer.body).toBe(503);
   expect(JSON.parse(answer.body)).toMatchObject({ type: "error", error: { type: "api_error", message: expect.stringContaining(why) } });
   expect(answer.body).toContain("restart");
+  expect(answer.headers["x-should-retry"], answer.body).toBe(answer.body.includes("has not answered yet") ? undefined : "false");
 }
 
 /** Asks for each model in turn, expecting every one refused for `why`. */
@@ -718,13 +722,20 @@ describe("what the proxy sends upstream", () => {
   }, RUN_BOUND);
 
   it.each([
-    ["nothing", {}, "a provider has not answered yet"],
-    ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "the provider alpha has not answered yet"],
-  ])("is no model of a provider whose models are refused, with %s mapped", async (_what, settings, why) => {
+    ["nothing", {}, "a provider has not answered"],
+    ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "the provider alpha has not answered"],
+  ])("is no model of a provider whose models are refused, which is the user's to end after ten seconds, with %s mapped", async (_what, settings, why) => {
     const port = await freePort();
     await started([proxyInstall(port, settings), providerInstall("alpha", "models-refused")]);
 
+    const first = await sent(port, { path: "/v1/messages", body: MESSAGES });
     await expectEveryModelRefused(port, why);
+    await waited(10_000);
+    const last = await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    expectRefused(first, `${why} yet`);
+    expectRefused(last, `${why} which models it serves`);
+    expect(last.body).toContain("see why in the log");
     expect(upstream.received).toHaveLength(0);
   }, RUN_BOUND);
 
@@ -736,6 +747,73 @@ describe("what the proxy sends upstream", () => {
 
     expect(answer.status).toBe(503);
     expect(answer.body).toContain("no running provider offers a model");
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it.each([
+    ["nothing", {}, MODEL],
+    ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "claude-sonnet-4-5-20250929"],
+  ])("is no reason to wait for a provider that has not answered, with %s mapped", async (_what, settings, model) => {
+    const port = await freePort();
+    await started([proxyInstall(port, settings), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "other-model", modelsDelay: "1500" })]);
+
+    const begun = Date.now();
+    const served = await sent(port, { path: "/v1/messages", body: asking(model) });
+    const took = Date.now() - begun;
+    const other = await sent(port, { path: "/v1/messages", body: asking("other-model") });
+
+    expect(served.body).toContain("served by alpha");
+    expect(took).toBeLessThan(1_000);
+    expect(other.body).toContain("served by beta");
+    expect(Date.now() - begun).toBeGreaterThan(1_400);
+  }, RUN_BOUND);
+
+  it("is no model another provider offers while the one it is mapped to has not answered", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ sonnet: "beta/other-model" })), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "other-model", modelsDelay: "1000" })]);
+
+    const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    expect(answer.body).toContain("served by beta");
+  }, RUN_BOUND);
+
+  it("is a listing of models, a lookup and a body the proxy cannot read from a session with no provider and nothing mapped alone", async () => {
+    const unreadable = JSON.stringify({ model: MODEL, max_tokens: 16, messages: [{ role: "user", content: "a\u0000b" }] });
+    const asked = [
+      { method: "GET", path: "/v1/models?limit=1000" },
+      { method: "GET", path: `/v1/models/${MODEL}` },
+      { path: "/v1/messages", body: unreadable },
+      { path: "/v1/messages/count_tokens", body: unreadable },
+    ];
+    const bare = await freePort();
+    const withProvider = await freePort();
+    const withMap = await freePort();
+    await started([proxyInstall(bare)]);
+    await started([proxyInstall(withProvider), providerInstall("alpha", "plain")]);
+    await started([proxyInstall(withMap, mapped({ sonnet: `alpha/${MODEL}` }))]);
+
+    for (const what of asked) expect((await sent(bare, what)).headers["x-upstream"], what.path).toBe("fake");
+    const here = [];
+    for (const port of [withProvider, withMap]) for (const what of asked) here.push((await sent(port, what)).status);
+
+    expect(upstream.received.map(({ url }) => url)).toEqual(asked.map(({ path }) => path));
+    expect(upstream.received[2]?.body).toBe(unreadable);
+    expect(here).toEqual([200, 200, 400, 400, 200, 404, 400, 400]);
+  }, RUN_BOUND);
+
+  it("is no body and no text in a query, whatever the method and the path", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain")]);
+    const asked = [
+      ...["GET", "HEAD", "DELETE", "OPTIONS"].map((method) => ({ method, path: "/v1/messages", headers: { "content-length": String(MESSAGES.length) }, body: MESSAGES })),
+      { method: "GET", path: "/v1/messages", headers: { "transfer-encoding": "chunked" }, body: MESSAGES },
+      { method: "GET", path: "/v1/messages?prompt=hi" },
+      { path: "/%2576%31/%256dessages", body: MESSAGES },
+      ...["/v1alpha/chat", "/chat/completions", "/", "/api/claude_cli_feedback"].map((path) => ({ path, body: MESSAGES })),
+    ];
+
+    for (const what of asked) expect((await sent(port, what)).status, `${what.path} ${JSON.stringify(what)}`).toBe(400);
+
     expect(upstream.received).toHaveLength(0);
   }, RUN_BOUND);
 
