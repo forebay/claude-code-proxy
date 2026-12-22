@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Catalog } from "./catalog.js";
+import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
 import { passThrough } from "./pass-through.js";
 import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, RouteAnswer, Routing } from "./services.js";
@@ -44,19 +44,37 @@ async function answeredArrival(proxy: Proxy, incoming: IncomingMessage, response
   return false;
 }
 
-/** The model id a lookup names, or the raw id when its escapes are malformed, which C then answers as unknown. */
-function modelIdOf(lookup: string): string {
+/** The model id a lookup names, undefined when its escapes are malformed. */
+function modelIdOf(lookup: string): string | undefined {
   try {
     return decodeURIComponent(lookup);
   } catch (error) {
-    if (error instanceof URIError) return lookup;
+    if (error instanceof URIError) return undefined;
     throw error;
   }
 }
 
-async function models(proxy: Proxy, response: ServerResponse, lookup: string | undefined, listed: readonly CatalogModel[]): Promise<void> {
-  if (lookup === undefined) written(response, await proxy.anthropic.model_listing({ argument: { models: listed } }));
-  else written(response, await proxy.anthropic.model_lookup({ argument: { models: listed, id: modelIdOf(lookup) } }));
+/** The model C's routing would answer a request for `id` with, as a listing tells it; undefined when none would. */
+async function answeringModel(proxy: Proxy, { slots, catalog, listed }: Snapshot, id: string): Promise<CatalogModel | undefined> {
+  const { chain } = await proxy.routing.resolve({ argument: { profile: proxy.settings.profile, slots, providers: catalog, requested_model: id } });
+  const [first] = chain;
+  return first === undefined ? undefined : (listed.find((model) => model.id === first.model) ?? { id: first.model, name: first.name });
+}
+
+/**
+ * Answers a lookup with the model a message naming the same id is answered with, so a client learns what an alias or a
+ * name it knows stands for here; C answers one no slot and no provider
+ * has a model for, or a malformed one, as unknown.
+ */
+async function lookedUp(proxy: Proxy, response: ServerResponse, lookup: string, snapshot: Snapshot): Promise<void> {
+  const id = modelIdOf(lookup);
+  const model = id === undefined ? undefined : await answeringModel(proxy, snapshot, id);
+  const argument = model === undefined ? { models: [], id: id ?? lookup } : { models: [model], id: model.id };
+  written(response, await proxy.anthropic.model_lookup({ argument }));
+}
+
+async function listed(proxy: Proxy, response: ServerResponse, models: readonly CatalogModel[]): Promise<void> {
+  written(response, await proxy.anthropic.model_listing({ argument: { models } }));
 }
 
 /** A request the proxy answers itself, unless C sends it upstream as it came. */
@@ -79,8 +97,8 @@ async function requestOf(proxy: Proxy, { kind: route, model_id }: RouteAnswer, i
   const operations = proxy.enums.routing.forebay_operation;
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MESSAGES) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_MESSAGE);
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_COUNT_TOKENS) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_COUNT_TOKENS);
-  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (listed) => models(proxy, response, undefined, listed));
-  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP) return answeredHere(proxy, incoming, (listed) => models(proxy, response, model_id!, listed));
+  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (snapshot) => listed(proxy, response, snapshot.listed));
+  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP) return answeredHere(proxy, incoming, (snapshot) => lookedUp(proxy, response, model_id!, snapshot));
   const carriesPrompt = route === kinds.FOREBAY_ANTHROPIC_ROUTE_OTHER_PROMPT;
   return { headers: pairsOf(incoming.headers), model: null, passThrough: !carriesPrompt, operation: carriesPrompt ? operations.FOREBAY_OPERATION_OTHER_PROMPT : operations.FOREBAY_OPERATION_MESSAGE };
 }

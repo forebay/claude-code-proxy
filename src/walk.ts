@@ -28,8 +28,8 @@ export interface Request {
   readonly passThrough: boolean;
   /** A forebay_operation. */
   readonly operation: number;
-  /** The proxy's own answer over the models listed now, for a request it answers itself. */
-  readonly answerHere?: (listed: readonly CatalogModel[]) => Promise<void>;
+  /** The proxy's own answer over the catalog as it stands now, for a request it answers itself. */
+  readonly answerHere?: (snapshot: Snapshot) => Promise<void>;
 }
 
 interface Exchange {
@@ -183,7 +183,7 @@ async function performed(exchange: Exchange, answer: StepAnswer): Promise<Report
       await exchange.walker.estimateTokens();
       return undefined;
     case step.FOREBAY_STEP_ANSWER_HERE:
-      await exchange.request.answerHere!(exchange.snapshot.listed);
+      await exchange.request.answerHere!(exchange.snapshot);
       return undefined;
     case step.FOREBAY_STEP_CALL_PROVIDER:
       return called(exchange, answer);

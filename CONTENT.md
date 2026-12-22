@@ -12,7 +12,8 @@ capability by id through its context, and reads its settings and writes its log 
   listen is refused with `routing.port`'s own refusal, which the run publishes as the plugin's refusal.
 - `src/serve.ts`: one request: `routing.arrival`, then `anthropic.route_request` with whether a body came; what the
   proxy answers itself, unless C sends it upstream, is a listing or lookup of models, from the catalog's entries through
-  `anthropic.model_listing` or `model_lookup`, and a body C cannot read, with the reply of its decode; a
+  `anthropic.model_listing` or `model_lookup`, a lookup answering the model `routing.resolve` gives a message of that id,
+  so `/v1/models/sonnet` tells what answers `sonnet` here, and a body C cannot read, with the reply of its decode; a
   messages body and a count of tokens are decoded by `anthropic.decode_request`, and every other request is walked by
   the operation of its route: another prompt, such as a batch, or a pass-through, with the key headers the route names.
 - `src/walk.ts`: the loop, `routing.step` until it answers done, performing each step and reporting how it went.
