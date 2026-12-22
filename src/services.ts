@@ -98,6 +98,11 @@ export interface StepAnswer {
   readonly output?: bigint;
 }
 
+/** The models that would answer a request for one, best first. */
+export interface ResolveAnswer {
+  readonly chain: readonly { readonly model: string; readonly name: string }[];
+}
+
 export interface ArrivalAnswer {
   readonly kind: number;
   readonly status: number;
@@ -165,6 +170,7 @@ export interface CatalogReadAnswer {
 
 export interface Routing {
   step(input: { argument: StepArgument }): Promise<StepAnswer>;
+  resolve(input: { argument: { profile: RoutingProfile; slots: readonly Slot[]; providers: readonly CatalogProvider[]; requested_model: string } }): Promise<ResolveAnswer>;
   limits(input: Record<string, never>): Promise<LimitsAnswer>;
   pass_through(input: {
     argument: {

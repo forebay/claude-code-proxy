@@ -639,6 +639,19 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledMaxTokens.map(Number)).toEqual([64_000]);
   }, RUN_BOUND);
 
+  it("looks a model up as a message naming it is answered, an alias and a tier nobody mapped among them", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ opus: "alpha/small" })), providerInstall("alpha", "plain", { model: "small", context: "65536" }), providerInstall("beta", "plain", { model: "local-haiku" })]);
+    const answering = async (id: string): Promise<string> => {
+      const { body } = await sent(port, { method: "GET", path: `/v1/models/${id}` });
+      return JSON.parse(body).id;
+    };
+
+    for (const id of ["opus", "sonnet", "claude-sonnet-4-5", "small"]) expect(await answering(id), id).toBe("small");
+    for (const id of ["haiku", "claude-haiku-4-5", "local-haiku"]) expect(await answering(id), id).toBe("local-haiku");
+    for (const id of ["sonnet", "haiku"]) expect((await sent(port, { path: "/v1/messages", body: asking(id) })).body).toContain(id === "sonnet" ? "served by alpha" : "served by beta");
+  }, RUN_BOUND);
+
   it("answers C's 404 for a model id whose escape is malformed", async () => {
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain")]);
@@ -860,7 +873,7 @@ describe("what the proxy sends upstream", () => {
 
     expect(upstream.received.map(({ url }) => url)).toEqual(asked.map(({ path }) => path));
     expect(upstream.received[2]?.body).toBe(unreadable);
-    expect(here).toEqual([200, 200, 400, 400, 200, 404, 400, 400]);
+    expect(here).toEqual([200, 200, 400, 400, 200, 200, 400, 400]);
   }, RUN_BOUND);
 
   it("is no body and no text in a query, whatever the method and the path", async () => {
