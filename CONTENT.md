@@ -25,6 +25,9 @@ capability by id through its context, and reads its settings and writes its log 
 - `src/catalog.ts`: the providers' models, kept by forebay-library's catalog object, which holds the rounds and the
   models; it reports each event through `routing.catalog_event`, performs the asks and sets the timers C names, parks
   each request on the round C names, and reads the entries through `routing.catalog_read`.
+  An implementation the host stops offering, as when its process dies, is gone at the next request, and `routing.step`
+  then refuses a model the user mapped to it or it had listed with a 503 naming it, once no other provider serves it:
+  only a model that is nobody's goes to the upstream.
 - `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`, and the settings file C names to the
   user from its `settings_file`.
 - `src/zone.ts`: the machine's zone offset and short name at an instant, from `Intl`, which C names a reset in.
@@ -52,7 +55,8 @@ with CMake into `native/` (`scripts/native.ts`), builds and type-checks, and run
 `runtime_testing` lay out a temporary home through runtime's own writers, the four `SPISOR_*` places under it, and
 install the proxy and the test provider of `test/fixtures/provider/` into it, so the layout has one owner in C; it
 runs `runtime` under weivel/typescript's `startHost` in process, and sends each case as a real HTTP request to the
-listening proxy; `test/fixtures/upstream.ts` is the local upstream a pass-through reaches.
+listening proxy; `test/fixtures/proxy/` is the proxy under a context whose providers a case can end while it runs, and
+`test/fixtures/upstream.ts` is the local upstream a pass-through reaches.
 
 The siblings are pinned in `repo.json` under `siblings/`, each nested one at the path its parent's build reads:
 `typescript` with its `core`, `standard` and `conformance`, `forebay-library` with its `library`, `core`, `standard`

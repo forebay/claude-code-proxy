@@ -46,6 +46,27 @@ function chainOfBoth(): Record<string, unknown> {
   return { routing: { modelMap: { sonnet: chain, default: chain } } };
 }
 
+/** The user's stored model map, one provider for the one model's tier and nothing else. */
+function sonnetMappedTo(provider: string): Record<string, unknown> {
+  return { routing: { modelMap: { sonnet: [{ provider, model: MODEL }] } } };
+}
+
+/** The request body asking for `model`. */
+function asking(model: string): string {
+  return JSON.stringify({ model, max_tokens: 16, messages: [{ role: "user", content: "hi" }] });
+}
+
+/** Ends the provider while the proxy runs, as when its process dies. */
+function end(run: Running, provider: string): void {
+  run.host.service<{ end(): void }>(provider, `${provider}:probe`)!.end();
+}
+
+/** Expects the refusal, in Claude Code's format, of a model whose provider `provider` does not run. */
+function expectNotRunning(answer: Answer, provider: string): void {
+  expect(answer.status, answer.body).toBe(503);
+  expect(JSON.parse(answer.body)).toMatchObject({ type: "error", error: { type: "api_error", message: expect.stringContaining(`the provider ${provider} is not running`) } });
+}
+
 /** Every line the loader's log holds, readable once the run stopped and its writer wrote them. */
 function loggedIn(home: Home): string {
   const files = readdirSync(home.base, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".log"));
@@ -154,7 +175,7 @@ function blocked(port: number): Promise<void> {
 
 beforeAll(async () => {
   bundles = mkdtempSync(join(tmpdir(), "ccp-bundles-"));
-  proxyBundle = await bundled(join(REPOSITORY, "src", "plugin.ts"), join(bundles, "proxy"));
+  proxyBundle = await bundled(join(REPOSITORY, "test", "fixtures", "proxy", "index.ts"), join(bundles, "proxy"));
   providerBundle = await bundled(join(REPOSITORY, "test", "fixtures", "provider", "index.ts"), join(bundles, "provider"));
 }, RUN_BOUND);
 
@@ -538,6 +559,54 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(answer.status, answer.body).toBe(200);
     expect(upstream.received).toHaveLength(1);
     expect(upstream.received[0]?.headers["x-api-key"]).toBeUndefined();
+  }, RUN_BOUND);
+
+  it.each([
+    ["the user mapped to it", sonnetMappedTo("alpha")],
+    ["it listed", {}],
+  ])("refuses a model %s once the provider is gone, and sends nobody's model upstream", async (_whose, settings) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, settings), providerInstall("alpha", "plain")]);
+
+    const served = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    end(run, "alpha");
+    const refused = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    const refusedStream = await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
+    const reachedUpstream = upstream.received.length;
+    const nobodys = await sent(port, { path: "/v1/messages", body: asking("claude-haiku-4-5") });
+
+    expect(served.status, served.body).toBe(200);
+    expectNotRunning(refused, "alpha");
+    expectNotRunning(refusedStream, "alpha");
+    expect(reachedUpstream).toBe(0);
+    expect(nobodys.headers["x-upstream"], nobodys.body).toBe("fake");
+  }, RUN_BOUND);
+
+  it("falls to the chain's next provider when the first is gone", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chainOfBoth()), providerInstall("alpha", "plain"), providerInstall("beta", "plain")]);
+
+    end(run, "alpha");
+    const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    expect(answer.status, answer.body).toBe(200);
+    expect(answer.body).toContain("served by beta");
+  }, RUN_BOUND);
+
+  it("started with no provider, refuses a mapped model and says once in its log that none runs", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, sonnetMappedTo("alpha"))]);
+
+    const mapped = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    const reachedUpstream = upstream.received.length;
+    const nobodys = await sent(port, { path: "/v1/messages", body: asking("claude-haiku-4-5") });
+    await run.host.stop();
+
+    expectNotRunning(mapped, "alpha");
+    expect(mapped.body).toContain("no other is");
+    expect(reachedUpstream).toBe(0);
+    expect(nobodys.headers["x-upstream"], nobodys.body).toBe("fake");
+    expect(loggedIn(run.home).split("no provider is running").length - 1).toBe(1);
   }, RUN_BOUND);
 
   it("lists the providers' models and answers health locally", async () => {

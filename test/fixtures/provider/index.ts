@@ -1,3 +1,5 @@
+import { end } from "../ended.js";
+
 interface SettingAnswer {
   readonly value: { readonly kind: number; readonly text: string | null };
 }
@@ -27,8 +29,9 @@ interface Stream {
   reading: boolean;
 }
 
-/** What the test reads of the provider through the service it registers. */
+/** What the test reads of the provider through the service it registers, and `end`, after which the proxy finds it gone. */
 interface Probe {
+  end(): void;
   released: number;
   releasedWhileReading: number;
   asks: number;
@@ -152,12 +155,12 @@ export default {
     const firstAskModel = (await optionalText(config, "firstAskModel")) ?? model;
     const output = await optionalText(config, "output");
     const limits = output === undefined ? {} : { has_output: 1, output: Number(output) };
-    const probe: Probe = { released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [] };
+    const probe: Probe = { end: () => end(implementation), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [] };
     const waiting = new Map<bigint, () => void>();
     let asks = 0;
     context.services.register(context.service(`${name}:probe`), probe);
     if (activateDelay > 0) await waited(activateDelay);
-    context.provide(context.capability("forebay.provider"), {
+    const implementation = {
       async models() {
         asks += 1;
         probe.asks = asks;
@@ -189,6 +192,7 @@ export default {
         probe.released += 1;
         if (input.stream.reading) probe.releasedWhileReading += 1;
       },
-    });
+    };
+    context.provide(context.capability("forebay.provider"), implementation);
   },
 };
