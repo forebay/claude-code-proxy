@@ -27,6 +27,7 @@ capability by id through its context, and reads its settings and writes its log 
   models; it reports each event through `routing.catalog_event`, performs the asks and sets the timers C names, parks
   each request that waits on the round C names, and reads the entries through `routing.catalog_read`. A listing waits for
   an open round; any other request reads the catalog as it stands and waits only when a step answers refresh models.
+  An answer refused on its way into C, or by it, counts as failed, so the provider is asked again after the usual pause.
   It reports a provider that joins or leaves at once, so one that comes and goes between two requests counts too.
 - `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`, and the settings file C names to the
   user from its `settings_file`.
@@ -59,7 +60,7 @@ still to start, looks like one never offered. Through `spisor-host` no request m
 once every enabled plugin runs, and refuses otherwise.
 
 Of two providers that offer a model the user mapped to neither, the first in order serves it, but until it has answered
-which models it serves the other does. The log says once when a model moves (`alpha serves ..., which beta served
+which models it serves the other does. The log says once when a model moves (`alpha served ..., which beta served
 before`); a slot in the model map keeps it at one.
 
 ## What goes past the proxy

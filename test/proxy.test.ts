@@ -427,18 +427,24 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(JSON.parse(answer.body).error.message).toContain("log a provider in with spisor-host action claude-code-loader alpha login");
   }, RUN_BOUND);
 
-  it("logs an answer C refuses and keeps serving once that round's own timer closes it", async () => {
+  it("logs an answer C refuses once, counts it as failed and asks again after the usual pause", async () => {
     const port = await freePort();
     const run = await started([proxyInstall(port), providerInstall("alpha", "models-refused")]);
+    const probe = run.host.service<{ asks: number }>("alpha", "alpha:probe")!;
 
     const listed = await sent(port, { method: "GET", path: "/v1/models" });
+    const askedAtFirst = probe.asks;
+    await waited(3_100);
+    await sent(port, { path: "/v1/messages", body: MESSAGES });
+    const askedAfterThePause = probe.asks;
     const health = await sent(port, { method: "GET", path: "/health" });
     await run.host.stop();
 
     expect(listed.status).toBe(200);
     expect(JSON.parse(listed.body)).toMatchObject({ data: [] });
     expect(health).toMatchObject({ status: 200, body: "ok" });
-    expect(loggedIn(run.home)).toContain("holds a NUL, so it cannot cross into C whole");
+    expect([askedAtFirst, askedAfterThePause]).toEqual([1, 2]);
+    expect(loggedIn(run.home).split("holds a NUL, so it cannot cross into C whole").length - 1).toBe(2);
   }, RUN_BOUND);
 
   it("makes a request arriving during an open round of the same providers wait for that round", async () => {
@@ -797,7 +803,7 @@ describe("what the proxy sends upstream", () => {
 
     expect(first.body).toContain("served by beta");
     for (const answer of later) expect(answer.body).toContain("served by alpha");
-    expect(loggedIn(run.home).split(`alpha serves ${MODEL}, which beta served before`).length - 1).toBe(1);
+    expect(loggedIn(run.home).split(`alpha served ${MODEL}, which beta served before`).length - 1).toBe(1);
   }, RUN_BOUND);
 
   it("is no model another provider offers while the one it is mapped to has not answered", async () => {
