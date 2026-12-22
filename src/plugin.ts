@@ -10,6 +10,7 @@ const PROVIDER_CAPABILITY = "forebay.provider";
 interface Running {
   readonly server: Server;
   readonly catalog: Catalog;
+  readonly unwatch: () => void;
 }
 
 function required<Service>(context: PluginContext, id: string): Service {
@@ -88,18 +89,22 @@ async function started(context: PluginContext): Promise<Running> {
   const limits = await routing.limits({});
   const providers = (): Provider[] => context.capabilities.all(providerType);
   const catalog = await Catalog.opened({ providers, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, writeLog, now: Date.now });
+  if (providers().length > 0) catalog.noticed();
+  const unwatch = context.capabilities.watch(providerType, () => catalog.noticed());
   const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     proxy.port = await listening(routing, settings, server);
   } catch (error) {
+    unwatch();
     catalog.release();
     throw error;
   }
-  return { server, catalog };
+  return { server, catalog, unwatch };
 }
 
 function stopped(stopping: Running): Promise<void> {
+  stopping.unwatch();
   stopping.catalog.release();
   return new Promise((resolve) => {
     stopping.server.close(() => resolve());

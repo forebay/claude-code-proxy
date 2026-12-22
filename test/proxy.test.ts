@@ -1,7 +1,7 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { startHost, type RunningHost } from "@weivel/typescript/program";
 import { freePort } from "@weivel/typescript/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -13,6 +13,8 @@ const MODEL = "claude-sonnet-4-5";
 const MESSAGES = JSON.stringify({ model: MODEL, max_tokens: 16, messages: [{ role: "user", content: "hi" }] });
 const STREAMED_MESSAGES = JSON.stringify({ model: MODEL, max_tokens: 16, stream: true, messages: [{ role: "user", content: "hi" }] });
 const RUN_BOUND = 60_000;
+/** A model's own id, the ids Claude Code writes it as, each other tier, and an id nobody knows. */
+const EVERY_MODEL = [MODEL, "claude-sonnet-4-5-20250929", "claude-sonnet-4-5[1m]", "sonnet", "claude-haiku-4-5", "claude-opus-4-5", "claude-fable-5", "unknown-model"];
 
 interface Logged {
   readonly level: string;
@@ -46,9 +48,13 @@ function chainOfBoth(): Record<string, unknown> {
   return { routing: { modelMap: { sonnet: chain, default: chain } } };
 }
 
-/** The user's stored model map, one provider for the one model's tier and nothing else. */
-function sonnetMappedTo(provider: string): Record<string, unknown> {
-  return { routing: { modelMap: { sonnet: [{ provider, model: MODEL }] } } };
+/** The user's stored model map, each slot the one `provider/model` given. */
+function mapped(slots: Record<string, string>): Record<string, unknown> {
+  const chains = Object.entries(slots).map(([slot, target]) => {
+    const [provider, model] = target.split("/");
+    return [slot, [{ provider, model }]];
+  });
+  return { routing: { modelMap: Object.fromEntries(chains) } };
 }
 
 /** The request body asking for `model`. */
@@ -61,16 +67,29 @@ function end(run: Running, provider: string): void {
   run.host.service<{ end(): void }>(provider, `${provider}:probe`)!.end();
 }
 
-/** Expects the refusal, in Claude Code's format, of a model whose provider `provider` does not run. */
-function expectNotRunning(answer: Answer, provider: string): void {
+/** Expects the refusal, in Claude Code's format, whose message holds `why` and a way out. */
+function expectRefused(answer: Answer, why: string): void {
   expect(answer.status, answer.body).toBe(503);
-  expect(JSON.parse(answer.body)).toMatchObject({ type: "error", error: { type: "api_error", message: expect.stringContaining(`the provider ${provider} is not running`) } });
+  expect(JSON.parse(answer.body)).toMatchObject({ type: "error", error: { type: "api_error", message: expect.stringContaining(why) } });
+  expect(answer.body).toContain("restart");
+}
+
+/** Asks for each model in turn, expecting every one refused for `why`. */
+async function expectEveryModelRefused(port: number, why: string): Promise<void> {
+  for (const model of EVERY_MODEL) expectRefused(await sent(port, { path: "/v1/messages", body: asking(model) }), why);
 }
 
 /** Every line the loader's log holds, readable once the run stopped and its writer wrote them. */
 function loggedIn(home: Home): string {
   const files = readdirSync(home.base, { recursive: true, encoding: "utf8" }).filter((file) => file.endsWith(".log"));
   return files.map((file) => readFileSync(join(home.base, file), "utf8")).join("\n");
+}
+
+/** Writes `modelMap` as the proxy's settings file by hand, as an editor would, past the check a set makes. */
+function storeByHand(home: Home, modelMap: unknown): void {
+  const file = home.installs.find((install) => install.id === "claude-code-proxy")!.settings_file;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ routing: { modelMap } }));
 }
 
 /** The loader's ready record the run published: ready, or the refusal naming the plugin that did not start. */
@@ -152,8 +171,9 @@ function providerInstall(id: string, mode: string, settings: Record<string, unkn
   return { manifest, bundle: providerBundle, settings: { mode, name: id, model: MODEL, ...settings } };
 }
 
-async function started(installs: readonly Install[]): Promise<Running> {
+async function started(installs: readonly Install[], prepared: (home: Home) => void = () => undefined): Promise<Running> {
   const home = await homeWith(installs);
+  prepared(home);
   const logged: Logged[] = [];
   const log = {
     debug: (message: string) => logged.push({ level: "debug", message }),
@@ -255,12 +275,12 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain")]);
 
-    const answer = await sent(port, { method: "POST", path: "/v1/messages/count_tokens?beta=true", headers: { authorization: "Bearer sk-ant-loader-proxy" }, body: MESSAGES });
+    const answer = await sent(port, { method: "POST", path: "/api/event_logging/batch?beta=true", headers: { authorization: "Bearer sk-ant-loader-proxy" }, body: MESSAGES });
 
     expect(answer.status, answer.body).toBe(200);
     expect(answer.headers["x-upstream"]).toBe("fake");
     expect(upstream.received).toHaveLength(1);
-    expect(upstream.received[0]).toMatchObject({ method: "POST", url: "/v1/messages/count_tokens?beta=true", body: MESSAGES });
+    expect(upstream.received[0]).toMatchObject({ method: "POST", url: "/api/event_logging/batch?beta=true", body: MESSAGES });
     expect(upstream.received[0]?.headers.authorization).toBeUndefined();
   }, RUN_BOUND);
 
@@ -271,7 +291,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain")]);
 
-    const answer = await sent(port, { method: "POST", path: "/v1/messages/count_tokens", headers: { "x-api-key": key }, body: MESSAGES });
+    const answer = await sent(port, { method: "POST", path: "/api/event_logging/batch", headers: { "x-api-key": key }, body: MESSAGES });
 
     expect(answer.status, answer.body).toBe(200);
     expect(upstream.received).toHaveLength(1);
@@ -282,7 +302,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain")]);
 
-    await sent(port, { method: "POST", path: "/v1/messages/count_tokens", headers: { "x-api-key": "sk-ant-own-key" }, body: MESSAGES });
+    await sent(port, { method: "POST", path: "/api/event_logging/batch", headers: { "x-api-key": "sk-ant-own-key" }, body: MESSAGES });
 
     expect(upstream.received[0]?.headers["x-api-key"]).toBe("sk-ant-own-key");
   }, RUN_BOUND);
@@ -561,27 +581,6 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(upstream.received[0]?.headers["x-api-key"]).toBeUndefined();
   }, RUN_BOUND);
 
-  it.each([
-    ["the user mapped to it", sonnetMappedTo("alpha")],
-    ["it listed", {}],
-  ])("refuses a model %s once the provider is gone, and sends nobody's model upstream", async (_whose, settings) => {
-    const port = await freePort();
-    const run = await started([proxyInstall(port, settings), providerInstall("alpha", "plain")]);
-
-    const served = await sent(port, { path: "/v1/messages", body: MESSAGES });
-    end(run, "alpha");
-    const refused = await sent(port, { path: "/v1/messages", body: MESSAGES });
-    const refusedStream = await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
-    const reachedUpstream = upstream.received.length;
-    const nobodys = await sent(port, { path: "/v1/messages", body: asking("claude-haiku-4-5") });
-
-    expect(served.status, served.body).toBe(200);
-    expectNotRunning(refused, "alpha");
-    expectNotRunning(refusedStream, "alpha");
-    expect(reachedUpstream).toBe(0);
-    expect(nobodys.headers["x-upstream"], nobodys.body).toBe("fake");
-  }, RUN_BOUND);
-
   it("falls to the chain's next provider when the first is gone", async () => {
     const port = await freePort();
     const run = await started([proxyInstall(port, chainOfBoth()), providerInstall("alpha", "plain"), providerInstall("beta", "plain")]);
@@ -591,22 +590,6 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
 
     expect(answer.status, answer.body).toBe(200);
     expect(answer.body).toContain("served by beta");
-  }, RUN_BOUND);
-
-  it("started with no provider, refuses a mapped model and says once in its log that none runs", async () => {
-    const port = await freePort();
-    const run = await started([proxyInstall(port, sonnetMappedTo("alpha"))]);
-
-    const mapped = await sent(port, { path: "/v1/messages", body: MESSAGES });
-    const reachedUpstream = upstream.received.length;
-    const nobodys = await sent(port, { path: "/v1/messages", body: asking("claude-haiku-4-5") });
-    await run.host.stop();
-
-    expectNotRunning(mapped, "alpha");
-    expect(mapped.body).toContain("no other is");
-    expect(reachedUpstream).toBe(0);
-    expect(nobodys.headers["x-upstream"], nobodys.body).toBe("fake");
-    expect(loggedIn(run.home).split("no provider is running").length - 1).toBe(1);
   }, RUN_BOUND);
 
   it("lists the providers' models and answers health locally", async () => {
@@ -645,3 +628,196 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
   }, RUN_BOUND);
 });
 
+describe("what the proxy sends upstream", () => {
+  it.each([
+    ["nothing", {}],
+    ["only sonnet", mapped({ sonnet: `alpha/${MODEL}` })],
+    ["only the default", mapped({ default: `alpha/${MODEL}` })],
+    ["only fable", mapped({ fable: `alpha/${MODEL}` })],
+    ["a slot in another case", mapped({ Sonnet: `alpha/${MODEL}` })],
+    ["a slot of a whole id", mapped({ [MODEL]: `alpha/${MODEL}` })],
+  ])("is no model once its provider is gone, with %s mapped", async (_what, settings) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, settings), providerInstall("alpha", "plain")]);
+    const served = await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    end(run, "alpha");
+
+    expect(served.body).toContain("served by alpha");
+    await expectEveryModelRefused(port, "the provider alpha is not running, so nothing serves");
+    expectRefused(await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES }), "the provider alpha is not running");
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it.each([
+    ["sonnet", mapped({ sonnet: "alpha/m" })],
+    ["default", mapped({ default: "alpha/m" })],
+    ["fable", mapped({ fable: "alpha/m" })],
+    ["Sonnet", mapped({ Sonnet: "alpha/m" })],
+  ])("is no model with %s mapped to a provider that was never installed, which the log says once", async (_slot, settings) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, settings)]);
+
+    await expectEveryModelRefused(port, "the provider alpha is not running, so nothing serves");
+    await run.host.stop();
+
+    expect(upstream.received).toHaveLength(0);
+    expect(loggedIn(run.home).split("no provider is running").length - 1).toBe(1);
+  }, RUN_BOUND);
+
+  it("is no model while another provider still runs", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "other-model" })]);
+    await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    end(run, "alpha");
+
+    await expectEveryModelRefused(port, "the provider alpha is not running, so nothing serves");
+    expect((await sent(port, { path: "/v1/messages", body: asking("other-model") })).body).toContain("served by beta");
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it("is no model when the provider naming the tiers is gone, since the user's slot still serves", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, mapped({ fable: `alpha/${MODEL}` })), providerInstall("alpha", "plain"), providerInstall("claude-code-provider", "plain", { model: "claude-fable-5" })]);
+    const before = await sent(port, { path: "/v1/messages", body: asking("claude-fable-5-1") });
+
+    end(run, "claude-code-provider");
+
+    expect(before.body).toContain("served by alpha");
+    for (const model of EVERY_MODEL) expect((await sent(port, { path: "/v1/messages", body: asking(model) })).body).toContain("served by alpha");
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it("is no model of a provider that came and went before the first request", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+
+    end(run, "alpha");
+
+    await expectEveryModelRefused(port, "is not running, so nothing serves");
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it.each([
+    ["nothing", {}, "a provider has not answered yet"],
+    ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "the provider alpha has not answered yet"],
+  ])("is no model of a provider that has not answered, which is served once it did, with %s mapped", async (_what, settings, why) => {
+    const port = await freePort();
+    await started([proxyInstall(port, settings), providerInstall("alpha", "plain", { modelsDelay: "6000" })]);
+
+    const sonnet = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    const haiku = await sent(port, { path: "/v1/messages", body: asking("claude-haiku-4-5") });
+    await waited(6_500);
+    const answered = await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    expectRefused(sonnet, why);
+    expectRefused(haiku, why);
+    expect(answered.body).toContain("served by alpha");
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it.each([
+    ["nothing", {}, "a provider has not answered yet"],
+    ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "the provider alpha has not answered yet"],
+  ])("is no model of a provider whose models are refused, with %s mapped", async (_what, settings, why) => {
+    const port = await freePort();
+    await started([proxyInstall(port, settings), providerInstall("alpha", "models-refused")]);
+
+    await expectEveryModelRefused(port, why);
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it("is no model of a provider that lists none", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port), providerInstall("alpha", "plain", { emptyUntilAsk: "99" })]);
+
+    const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    expect(answer.status).toBe(503);
+    expect(answer.body).toContain("no running provider offers a model");
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it("is everything again in a session started without the provider", async () => {
+    const first = await freePort();
+    const withAlpha = await started([proxyInstall(first), providerInstall("alpha", "plain")]);
+    await sent(first, { path: "/v1/messages", body: MESSAGES });
+    await withAlpha.host.stop();
+    const second = await freePort();
+    await started([proxyInstall(second)]);
+
+    const answer = await sent(second, { path: "/v1/messages", body: MESSAGES });
+
+    expect(answer.headers["x-upstream"], answer.body).toBe("fake");
+  }, RUN_BOUND);
+
+  it("is nothing while the stored map cannot be read, with a provider and without", async () => {
+    for (const installs of [[], [providerInstall("alpha", "plain")]]) {
+      const port = await freePort();
+      await started([proxyInstall(port), ...installs], (home) => storeByHand(home, { sonnet: { provider: "alpha", model: MODEL } }));
+
+      const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+      const count = await sent(port, { path: "/v1/messages/count_tokens", body: MESSAGES });
+
+      expectRefused(answer, "no request is routed, since the stored model map routing.modelMap holds sonnet as no list");
+      expectRefused(count, "no request is routed");
+    }
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it("serves a slot no tier names from the provider the user chose for it", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ fable: "beta/other-model", sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "other-model" })]);
+
+    const fable = await sent(port, { path: "/v1/messages", body: asking("claude-fable-5") });
+    const sonnet = await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    expect(fable.body).toContain("served by beta");
+    expect(sonnet.body).toContain("served by alpha");
+  }, RUN_BOUND);
+
+  it.each([
+    ["nothing", {}],
+    ["sonnet", mapped({ sonnet: `alpha/${MODEL}` })],
+  ])("is no prompt sent to another path, with %s mapped", async (_what, settings) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, settings), providerInstall("alpha", "plain")]);
+    const served = ["/v1/messages/", "/v1//messages", "/v1/./messages", "/v1/%6dessages"];
+    const refused = ["/v1/messages/batches", "/v1/complete", "/v1/v1/messages", "/v1/files"];
+
+    const count = await sent(port, { path: "/v1/messages/count_tokens?beta=true", body: MESSAGES });
+    for (const path of served) expect((await sent(port, { path, body: MESSAGES })).body, path).toContain("served by alpha");
+    for (const path of refused) expect(await sent(port, { path, body: MESSAGES }), path).toMatchObject({ status: 400, body: expect.stringContaining("invalid_request_error") });
+    end(run, "alpha");
+    for (const path of [...served, "/v1/messages/count_tokens"]) expectRefused(await sent(port, { path, body: MESSAGES }), "the provider alpha is not running");
+    for (const path of refused) expect((await sent(port, { path, body: MESSAGES })).status, path).toBe(400);
+    await run.host.stop();
+
+    expect(count.status, count.body).toBe(200);
+    expect(JSON.parse(count.body).input_tokens).toBeGreaterThan(8);
+    expect(loggedIn(run.home)).toContain(`the tokens of a request for ${MODEL} are estimated here`);
+    expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it("is every path as it came in a session with no provider and nothing mapped", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port)]);
+    const paths = ["/v1/messages", "/v1/messages/", "/v1//messages", "/v1/messages/count_tokens", "/v1/messages/batches", "/v1/complete"];
+
+    for (const path of paths) expect((await sent(port, { path, body: MESSAGES })).headers["x-upstream"], path).toBe("fake");
+
+    expect(upstream.received.map(({ body }) => body)).toEqual(paths.map(() => MESSAGES));
+  }, RUN_BOUND);
+
+  it("is what carries no prompt in every session", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain")]);
+
+    const event = await sent(port, { path: "/api/event_logging/batch", body: "{}" });
+    const read = await sent(port, { method: "GET", path: "/api/oauth/profile" });
+
+    expect(event.headers["x-upstream"]).toBe("fake");
+    expect(read.headers["x-upstream"]).toBe("fake");
+  }, RUN_BOUND);
+});

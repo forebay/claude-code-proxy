@@ -12,8 +12,8 @@ capability by id through its context, and reads its settings and writes its log 
   listen is refused with `routing.port`'s own refusal, which the run publishes as the plugin's refusal.
 - `src/serve.ts`: one request: `routing.arrival`, then `anthropic.route_request`; the model routes are answered from
   the catalog's entries, which `routing.catalog_read` answers, and `anthropic.model_listing` or `model_lookup`, a
-  messages body is decoded by `anthropic.decode_request`, and every other request is walked as a pass-through with
-  the key headers the route names.
+  messages body and a count of tokens are decoded by `anthropic.decode_request`, and every other request is walked by
+  the operation of its route: another prompt, such as a batch, or a pass-through, with the key headers the route names.
 - `src/walk.ts`: the loop, `routing.step` until it answers done, performing each step and reporting how it went.
   Each provider call carries a random token, and the provider's `cancel` is called with it when the client goes away
   before `handle` answered or before the stream it answered was released, so the vendor's request ends at once: before
@@ -25,12 +25,31 @@ capability by id through its context, and reads its settings and writes its log 
 - `src/catalog.ts`: the providers' models, kept by forebay-library's catalog object, which holds the rounds and the
   models; it reports each event through `routing.catalog_event`, performs the asks and sets the timers C names, parks
   each request on the round C names, and reads the entries through `routing.catalog_read`.
-  An implementation the host stops offering, as when its process dies, is gone at the next request, and `routing.step`
-  then refuses a model the user mapped to it or it had listed with a 503 naming it, once no other provider serves it:
-  only a model that is nobody's goes to the upstream.
+  It reports a provider that joins or leaves at once, so one that comes and goes between two requests counts too.
 - `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`, and the settings file C names to the
   user from its `settings_file`.
 - `src/zone.ts`: the machine's zone offset and short name at an instant, from `Intl`, which C names a reset in.
+
+## What reaches the upstream
+
+A request that carries a prompt reaches it only while the user mapped no model and this session had no provider. The
+decision is `routing.step`'s, over the slots `catalog_read` answers; whoever wants Anthropic's own models beside others
+uses the provider for them.
+
+| the provider that would serve the model | nothing mapped | the model, or any other, mapped |
+| --- | --- | --- |
+| runs | served by it | served by the slot's, or by the default |
+| has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet" | the same, naming it |
+| ran in this session and left | 503 "is not running", naming it | the same |
+| was never offered in this session | the upstream | 503 "is not running", naming it |
+
+A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
+the log says; a batch and any other prompt is a 400 but in that one case; a map that cannot be read makes all of them a
+503 saying why. `/v1/messages/`, a doubled slash and an escaped path are the same request as `/v1/messages`.
+
+The host tells a plugin nothing of the plugins it was to run beside it, so one that is enabled and did not start, or is
+still to start, looks like one never offered. Through `spisor-host` no request meets that: it starts Claude Code only
+once every enabled plugin runs, and refuses otherwise.
 
 ## Configuration
 
