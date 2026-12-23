@@ -91,13 +91,14 @@ async function listening(routing: Routing, settings: ProxySettings, server: Serv
 }
 
 /**
- * The providers this session was to run as they stand now, or why that cannot be told, which C never takes for none.
+ * The providers this session was to run as they stand now, each by the name the user's map knows it by, or why that cannot be
+ * told, which C never takes for none.
  * @implNote Each member is named, since a struct of the binding refuses one it does not declare.
  */
-async function planOf(session: Session): Promise<SessionPlan> {
+async function planOf(session: Session, catalog: Catalog): Promise<SessionPlan> {
   try {
     const { plugins } = await session.providers_of({ argument: { service: PROVIDER_CAPABILITY } });
-    return { providers: plugins.map(({ id, is_serving, is_awaited, is_next_session, is_switched_off, reason }) => ({ id, is_serving, is_awaited, is_next_session, is_switched_off, reason })) };
+    return { providers: plugins.map(({ id, is_serving, is_awaited, is_next_session, is_switched_off, reason }) => ({ id: catalog.providerOf(id), is_serving, is_awaited, is_next_session, is_switched_off, reason })) };
   } catch (error) {
     const { detail, fix } = error as { detail?: string | null; fix?: string | null };
     return { providers: [], unknown: detail ?? messageOf(error), ...(fix ? { unknown_fix: fix } : {}) };
@@ -130,10 +131,11 @@ async function started(context: PluginContext): Promise<Running> {
   const warn = (message: string): void => writeLog([{ level: enums.routing.forebay_log_level.FOREBAY_LOG_WARN, message }]);
   const limits = await routing.limits({});
   const providers = (): Provider[] => context.capabilities.all(providerType);
-  const catalog = await Catalog.opened({ providers, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, writeLog, now: steadyNow });
+  const pluginOf = (provider: Provider): string | undefined => context.capabilities.providerOf(provider);
+  const catalog = await Catalog.opened({ providers, pluginOf, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, writeLog, now: steadyNow });
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(providerType, () => catalog.noticed());
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), ownMemory: new OwnMemory(), sessionPlan: () => planOf(session), switchedOff: switchedOffReader(session, warn), modelMap: modelMapReader(session, settings, warn), entry: async () => (await session.entry({})).secret, strangers: new Strangers(warn), writeLog };
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), ownMemory: new OwnMemory(), sessionPlan: () => planOf(session, catalog), pluginOf, switchedOff: switchedOffReader(session, warn), modelMap: modelMapReader(session, settings, warn), entry: async () => (await session.entry({})).secret, strangers: new Strangers(warn), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     await refusalAsError(proxy.entry());

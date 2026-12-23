@@ -4,7 +4,7 @@ import { messageOf } from "./error-message.js";
 import type { OwnMemory } from "./own-memory.js";
 import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
-import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, RouteAnswer, Routing, SessionPlan } from "./services.js";
+import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, Provider, RouteAnswer, Routing, SessionPlan } from "./services.js";
 import type { ProxySettings } from "./settings.js";
 import type { Strangers } from "./strangers.js";
 import { walk, type Request } from "./walk.js";
@@ -22,6 +22,7 @@ export interface Proxy {
   readonly ownMemory: OwnMemory;
   readonly sessionPlan: () => Promise<SessionPlan>;
   readonly switchedOff: () => Promise<ReadonlySet<string>>;
+  readonly pluginOf: (provider: Provider) => string | undefined;
   readonly modelMap: () => Promise<unknown>;
   /** The secret the session's windows ask with, as it stands now. */
   readonly entry: () => Promise<string>;
@@ -139,7 +140,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
-  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, switchedOff: proxy.switchedOff, modelMap: proxy.modelMap, strangers: proxy.strangers, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
+  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, switchedOff: proxy.switchedOff, pluginOf: proxy.pluginOf, modelMap: proxy.modelMap, strangers: proxy.strangers, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
   await walk(walker, request, response, signal);
 }
 

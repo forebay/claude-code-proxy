@@ -13,6 +13,8 @@ export interface Snapshot {
 
 export interface CatalogOptions {
   readonly providers: () => Provider[];
+  /** The id of the plugin that provides one, undefined once it does no more. */
+  readonly pluginOf: (provider: Provider) => string | undefined;
   readonly routing: Routing;
   readonly enums: RoutingEnums;
   readonly profile: RoutingProfile;
@@ -67,8 +69,8 @@ export class Catalog {
   readonly #timers = new Map<string, NodeJS.Timeout>();
   readonly #parked = new Map<number, (() => void)[]>();
   readonly #names = new WeakMap<Provider, string>();
-  /** Which provider each implementation answered to be. */
-  readonly #answeredAs = new WeakMap<Provider, string>();
+  /** The name each plugin's provider answered last, by which the user's map knows it. */
+  readonly #answeredAs = new Map<string, string>();
   #withheld: ReadonlySet<string> = new Set();
   #settings: unknown;
   #byName = new Map<string, Provider>();
@@ -100,9 +102,14 @@ export class Catalog {
     return this.#read();
   }
 
-  /** Has routing take these providers for ones that are not there, from the next read on until they are named no more. */
-  withhold(providers: ReadonlySet<string>): void {
-    this.#withheld = providers;
+  /** Has routing take the providers of these plugins for ones that are not there, from the next read on until they are named no more. */
+  withhold(plugins: ReadonlySet<string>): void {
+    this.#withheld = plugins;
+  }
+
+  /** The name the plugin's provider goes by, which it may have chosen freely, or the plugin's id while it answered none. */
+  providerOf(plugin: string): string {
+    return this.#answeredAs.get(plugin) ?? plugin;
   }
 
   /** Has routing read the model map from this settings record, from the next read on. */
@@ -157,9 +164,10 @@ export class Catalog {
     return offered.map(([name]) => name);
   }
 
+  /** @implNote One whose plugin cannot be told is on its way out, and may be of a plugin that is withheld. */
   #isWithheld(provider: Provider): boolean {
-    const name = this.#answeredAs.get(provider);
-    return name !== undefined && this.#withheld.has(name);
+    const plugin = this.#options.pluginOf(provider);
+    return plugin === undefined || this.#withheld.has(plugin);
   }
 
   async #read(): Promise<Snapshot> {
@@ -171,9 +179,9 @@ export class Catalog {
       const provider = this.#byName.get(implementation);
       if (provider === undefined) return;
       byName.set(names[index]!, provider);
-      this.#answeredAs.set(provider, names[index]!);
+      const plugin = this.#options.pluginOf(provider);
+      if (plugin !== undefined) this.#answeredAs.set(plugin, names[index]!);
     });
-    if (names.some((name) => this.#withheld.has(name))) return this.standing();
     return { names, byName, catalog: read.providers, slots: read.slots, listed: listedModels(read.entries, read.providers) };
   }
 

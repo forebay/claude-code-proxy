@@ -20,8 +20,10 @@ export interface Walker {
   readonly servedBy: Map<string, string>;
   /** The providers the session was to run, as they stand at the call. */
   readonly sessionPlan: () => Promise<SessionPlan>;
-  /** The providers the user switched off by now, which no request is sent to. */
+  /** The plugins the user switched off by now, to whose providers no request is sent. */
   readonly switchedOff: () => Promise<ReadonlySet<string>>;
+  /** The id of the plugin that provides one, undefined once it does no more. */
+  readonly pluginOf: (provider: Provider) => string | undefined;
   /** The settings record with the model map as the user has it now. */
   readonly modelMap: () => Promise<unknown>;
   readonly strangers: Strangers;
@@ -197,8 +199,10 @@ function failureReport(failure: NonNullable<ProviderHandleAnswer["failure"]>, en
  * @implNote A request may have waited for a round or for another target's answer until here.
  */
 async function calledWhileOn(exchange: Exchange, answer: StepAnswer): Promise<Report | undefined> {
-  if (!(await exchange.walker.switchedOff()).has(answer.provider!)) return called(exchange, answer);
-  return { kind: exchange.walker.enums.routing.forebay_report_kind.FOREBAY_REPORT_THROWN, message: `${answer.provider} was switched off` };
+  const switchedOff = await exchange.walker.switchedOff();
+  const plugin = exchange.walker.pluginOf(exchange.snapshot.byName.get(answer.provider!)!);
+  if (plugin !== undefined && !switchedOff.has(plugin)) return called(exchange, answer);
+  return { kind: exchange.walker.enums.routing.forebay_report_kind.FOREBAY_REPORT_THROWN, message: `${answer.provider} ${plugin === undefined ? "is not there any more" : "was switched off"}` };
 }
 
 /**

@@ -101,7 +101,8 @@ prompt from that moment**, from any window. A model only it serves is a 503 that
 goes to Anthropic for it. Before each request, and again right before a provider is called, the proxy asks runtime's
 `session` which are off, which reads the loader's settings files and nothing else. An answer that is running ends as it is,
 and one switched on again serves the next request. Settings that cannot be read, as while an editor writes them, leave every
-provider as it was, and the log says so once. A provider counts as the plugin whose id it gives as its name. One enabled
+provider as it was, and the log says so once. A provider is switched off with the plugin that provides it, which
+the plugin host says, whatever name it answers; the map and every message know it by that name. One enabled
 since takes no conversation away from Anthropic in the
 middle of it, and joins the next session. The reason a provider is missing can hold paths and a plugin's own words, so it goes
 to Claude Code's screen and the log alone, never upstream.

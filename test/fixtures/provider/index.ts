@@ -165,7 +165,7 @@ export default {
     const probe: Probe = { end: () => end(implementation), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [] };
     const waiting = new Map<bigint, () => void>();
     let asks = 0;
-    context.services.register(context.service(`${name}:probe`), probe);
+    context.services.register(context.service(`${await text(config, "plugin")}:probe`), probe);
     if (activateDelay > 0) await waited(activateDelay);
     const implementation = {
       async models() {

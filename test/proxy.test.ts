@@ -177,7 +177,7 @@ function providerInstall(id: string, mode: string, settings: Record<string, unkn
     services: { consumes: ["weivel.config"], provides: [`${id}:probe`] },
     config: { defaults: {} },
   };
-  return { manifest, bundle: providerBundle, settings: { mode, name: id, model: MODEL, ...settings } };
+  return { manifest, bundle: providerBundle, settings: { mode, plugin: id, name: id, model: MODEL, ...settings } };
 }
 
 /** A provider of a layer in another language, which this run of the typescript layer alone never reaches. */
@@ -1190,6 +1190,31 @@ describe("a provider the user switches off while windows are open", () => {
     disable(run.home, "alpha");
     expect((await ask(port)).body).toContain("served by beta");
     switched(run.home, "alpha", true);
+    expect((await ask(port)).body).toContain("served by alpha");
+  }, RUN_BOUND);
+
+  it("is known by its plugin, whatever name it answers, and refused by the name the user maps", async () => {
+    const port = await freePort();
+    const named = { name: "another-name" };
+    const target = { provider: "another-name", model: MODEL };
+    const run = await started([proxyInstall(port, chained({ sonnet: [target] })), providerInstall("test-provider", "plain", named), providerInstall("beta", "plain", { model: "beta-large" })]);
+    const other = run.host.service<CallProbe>("test-provider", "test-provider:probe")!;
+    expect((await ask(port)).body).toContain("served by another-name");
+    disable(run.home, "test-provider");
+    const refused = await ask(port);
+    expect(refused.status).toBe(503);
+    expect(JSON.parse(refused.body).error.message).toBe(REFUSAL.replace("alpha", "another-name"));
+    storeByHand(run.home, { sonnet: [target, { provider: "beta", model: "beta-large" }] });
+    expect((await ask(port)).body).toContain("served by beta");
+    expect(other.handledTokens).toHaveLength(1);
+    switched(run.home, "test-provider", true);
+    expect((await ask(port)).body).toContain("served by another-name");
+  }, RUN_BOUND);
+
+  it("is not mistaken for another plugin that answers its name", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("beta", "plain", { name: "alpha" }), providerInstall("alpha", "plain", { name: "third", model: "third-large" })]);
+    disable(run.home, "alpha");
     expect((await ask(port)).body).toContain("served by alpha");
   }, RUN_BOUND);
 
