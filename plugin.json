@@ -14,7 +14,7 @@
     "consumes": ["forebay.provider"]
   },
   "services": {
-    "consumes": ["routing", "anthropic", "weivel.config", "weivel.log"]
+    "consumes": ["routing", "anthropic", "session", "weivel.config", "weivel.log"]
   },
   "config": {
     "defaults": {

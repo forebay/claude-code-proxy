@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
 import { passThrough } from "./pass-through.js";
-import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, RouteAnswer, Routing } from "./services.js";
+import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, RouteAnswer, Routing, SessionPlan } from "./services.js";
 import type { ProxySettings } from "./settings.js";
 import { walk, type Request } from "./walk.js";
 import { BodyTooLarge, bodyOf, disconnectSignal, drainedUnread, pairsOf, writeBody } from "./wire.js";
@@ -16,6 +16,7 @@ export interface Proxy {
   readonly limits: LimitsAnswer;
   readonly catalog: Catalog;
   readonly servedBy: Map<string, string>;
+  readonly sessionPlan: () => Promise<SessionPlan>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
 }
 
@@ -110,7 +111,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const { upstream, placeholderAuthorization } = proxy.settings;
   const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
-  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), estimateTokens };
+  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), estimateTokens };
   await walk(walker, request, response, signal);
 }
 

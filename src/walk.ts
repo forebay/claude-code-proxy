@@ -2,7 +2,7 @@ import type { ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
 import { Relay } from "./relay.js";
-import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Provider, ProviderHandleAnswer, Report, Routing, StepAnswer, StepArgument } from "./services.js";
+import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Provider, ProviderHandleAnswer, Report, Routing, SessionPlan, StepAnswer, StepArgument } from "./services.js";
 import type { ProxySettings } from "./settings.js";
 import { writeBody } from "./wire.js";
 import { zoneAt } from "./zone.js";
@@ -15,6 +15,8 @@ export interface Walker {
   readonly catalog: Catalog;
   /** The provider that last answered each model asked for, which C reads to tell when it changes. */
   readonly servedBy: Map<string, string>;
+  /** The providers the session was to run, as they stand at the call. */
+  readonly sessionPlan: () => Promise<SessionPlan>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
   readonly passThrough: () => Promise<void>;
   readonly estimateTokens: () => Promise<void>;
@@ -40,6 +42,7 @@ interface Exchange {
   readonly signal: AbortSignal;
   snapshot: Snapshot;
   refreshed: boolean;
+  session?: SessionPlan;
   failureBody?: string;
 }
 
@@ -58,6 +61,7 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
     login_command: settings.loginCommand,
     settings_file: settings.settingsFile,
     ...(before === undefined ? {} : { served_by: before }),
+    ...(exchange.session === undefined ? {} : { session: exchange.session }),
     ...(walk === undefined ? {} : { walk }),
     ...(report === undefined ? {} : { report }),
   };
@@ -161,6 +165,17 @@ async function rateLimited(exchange: Exchange, answer: StepAnswer): Promise<void
   writeBody(exchange.response, reply.status, reply.headers, reply.body);
 }
 
+const SERVICE_UNAVAILABLE = 503;
+
+/**
+ * Whether C answered a 503 that the same request may end, which it says by leaving out the header against it.
+ * @implNote Its connection is closed, since a provider that is late joins only while nobody is connected to the proxy, which
+ * repeats over one connection would never leave.
+ */
+function mayEndItself({ status, headers }: StepAnswer): boolean {
+  return status === SERVICE_UNAVAILABLE && !headers.some(({ name }) => name === "x-should-retry");
+}
+
 async function replied(exchange: Exchange, answer: StepAnswer): Promise<void> {
   const { response } = exchange;
   if (answer.reply_kind === exchange.walker.enums.routing.forebay_reply_kind.FOREBAY_REPLY_RATE_LIMITED) return rateLimited(exchange, answer);
@@ -168,6 +183,7 @@ async function replied(exchange: Exchange, answer: StepAnswer): Promise<void> {
     writeBody(response, answer.status, answer.headers, exchange.failureBody!);
     return;
   }
+  if (mayEndItself(answer)) response.setHeader("connection", "close");
   const body = await exchange.walker.anthropic.error_envelope({ argument: { reply_kind: answer.reply_kind, message: answer.message! } });
   writeBody(response, answer.status, [...body.headers, ...answer.headers], body.bytes);
 }
@@ -215,6 +231,12 @@ export async function walk(walker: Walker, request: Request, response: ServerRes
       if (answer.kind === walker.enums.routing.forebay_step_kind.FOREBAY_STEP_REFRESH_MODELS) {
         exchange.snapshot = await walker.catalog.refreshed();
         exchange.refreshed = true;
+        answer.walk?.release();
+        answer = await stepped(exchange);
+        continue;
+      }
+      if (answer.kind === walker.enums.routing.forebay_step_kind.FOREBAY_STEP_ASK_SESSION) {
+        exchange.session = await walker.sessionPlan();
         answer.walk?.release();
         answer = await stepped(exchange);
         continue;

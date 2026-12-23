@@ -69,16 +69,21 @@ capability by id through its context, and reads its settings and writes its log 
 
 ## What reaches the upstream
 
-A request that carries a prompt reaches it only while the user mapped no model and this session had no provider. The
-decision is `routing.step`'s, over the slots `catalog_read` answers; whoever wants Anthropic's own models beside others
-uses the provider for them.
+A request that carries a prompt reaches it only while the user mapped no model and this session was to run no
+provider. The decision is `routing.step`'s, over the slots `catalog_read` answers and, before anything goes upstream or
+is refused, over what runtime's `session` tells of every enabled `forebay.provider`; whoever wants Anthropic's own
+models beside others uses the provider for them.
 
 | the provider that would serve the model | nothing mapped | the model, or any other, mapped |
 | --- | --- | --- |
 | runs | served by it | served by the slot's, or by the default |
 | has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet", and 10 s after it was first asked "has not answered" | the same, naming it |
 | ran in this session and left | 503 "is not running", naming it | the same |
-| was never offered in this session | the upstream | 503 "is not running", naming it |
+| was to run and is starting, late, paused or not reached yet | 503 "is not there yet", naming it and the reason the window was told | the same |
+| was to run and was given up, could not start or was left out | 503 "is not running", naming it and the reason | the same |
+| was enabled after the session began | the upstream | 503 naming it and what to do |
+| was never to run in this session | the upstream | 503 "is not running", naming it |
+| cannot be told, as the session's records cannot be read | 503 saying so | the same |
 
 A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
 the log says; a batch and any other prompt is a 400 but in that one case, and so is every other request that came with a
@@ -87,11 +92,13 @@ one case `/v1/models`, a lookup and a body C cannot read go upstream too, as wit
 doubled slash and an escaped path are the same request as `/v1/messages`.
 
 Claude Code repeats a 503 for over a minute without showing it, so each carries `x-should-retry: false` but "has not
-answered yet", which another try may end.
+answered yet" and "is not there yet", which another try may end. Those two close the connection, since a provider that
+is late joins only while nobody is connected to the proxy.
 
-The host tells a plugin nothing of the plugins it was to run beside it, so one that is enabled and did not start, or is
-still to start, looks like one never offered. Through `spisor-host` no request meets that: it starts Claude Code only
-once every enabled plugin runs, and refuses otherwise.
+A session keeps the providers it began with until its last window closes. One disabled meanwhile is a 503 that names it, so
+no prompt and no earlier turn goes to Anthropic for it; one enabled since takes no conversation away from Anthropic in the
+middle of it, and joins the next session. The reason a provider is missing can hold paths and a plugin's own words, so it goes
+to Claude Code's screen and the log alone, never upstream.
 
 Of two providers that offer a model the user mapped to neither, the first in order serves it, but until it has answered
 which models it serves the other does. The log says once when a model moves (`alpha served ..., which beta served

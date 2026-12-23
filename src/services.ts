@@ -63,6 +63,23 @@ export interface Report {
   readonly now?: number;
 }
 
+/** One plugin the session was to run, as runtime's `session` tells how it stands and routing's step reads it. */
+export interface PlannedProvider {
+  readonly id: string;
+  readonly is_serving: number;
+  readonly is_awaited: number;
+  readonly is_next_session: number;
+  readonly reason: string;
+}
+
+/** Every provider of the session, or why that cannot be told. */
+export interface SessionPlan {
+  readonly providers: readonly PlannedProvider[];
+  readonly unknown?: string;
+  /** What the user can do about it, as whoever could not tell says. */
+  readonly unknown_fix?: string;
+}
+
 export interface StepArgument {
   readonly providers: readonly string[];
   readonly walk?: Handle;
@@ -79,6 +96,8 @@ export interface StepArgument {
   readonly operation: number;
   /** The provider that last answered a request for the model in this session. */
   readonly served_by?: string;
+  /** Left out until a step asks for it. */
+  readonly session?: SessionPlan;
 }
 
 export interface StepAnswer {
@@ -275,6 +294,11 @@ export interface Config {
   settings_file(input: Record<string, never>): Promise<{ path: string } | symbol>;
 }
 
+/** runtime's `session`, one of the plugin's scope. */
+export interface Session {
+  providers_of(input: { argument: { service: string } }): Promise<{ plugins: readonly PlannedProvider[] }>;
+}
+
 export interface Log {
   write(input: { level: number; message: string }): Promise<void>;
 }
@@ -285,7 +309,7 @@ export interface Log {
  */
 export const ROUTING_ENUM_NAMES = {
   forebay_arrival_kind: ["FOREBAY_ARRIVAL_HEALTH", "FOREBAY_ARRIVAL_REFUSE"],
-  forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE"],
+  forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION"],
   forebay_operation: ["FOREBAY_OPERATION_MESSAGE", "FOREBAY_OPERATION_COUNT_TOKENS", "FOREBAY_OPERATION_OTHER_PROMPT", "FOREBAY_OPERATION_ANSWERED_HERE"],
   forebay_report_kind: ["FOREBAY_REPORT_RESPONSE", "FOREBAY_REPORT_STREAMED", "FOREBAY_REPORT_STREAM_FAILED", "FOREBAY_REPORT_THROWN", "FOREBAY_REPORT_FAILURE"],
   forebay_reply_kind: ["FOREBAY_REPLY_PROVIDER_FAILURE", "FOREBAY_REPLY_RATE_LIMITED"],

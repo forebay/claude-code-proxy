@@ -1,8 +1,9 @@
 import { createServer, type Server } from "node:http";
 import type { PluginContext } from "@weivel/typescript/context";
 import { Catalog } from "./catalog.js";
+import { messageOf } from "./error-message.js";
 import { serve, type Proxy } from "./serve.js";
-import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, PROVIDER_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Provider, type Routing } from "./services.js";
+import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, PROVIDER_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Provider, type Routing, type Session, type SessionPlan } from "./services.js";
 import { readSettings, type ProxySettings } from "./settings.js";
 
 const PROVIDER_CAPABILITY = "forebay.provider";
@@ -78,10 +79,25 @@ async function listening(routing: Routing, settings: ProxySettings, server: Serv
   throw error;
 }
 
+/**
+ * The providers this session was to run as they stand now, or why that cannot be told, which C never takes for none.
+ * @implNote Each member is named, since a struct of the binding refuses one it does not declare.
+ */
+async function planOf(session: Session): Promise<SessionPlan> {
+  try {
+    const { plugins } = await session.providers_of({ argument: { service: PROVIDER_CAPABILITY } });
+    return { providers: plugins.map(({ id, is_serving, is_awaited, is_next_session, reason }) => ({ id, is_serving, is_awaited, is_next_session, reason })) };
+  } catch (error) {
+    const { detail, fix } = error as { detail?: string | null; fix?: string | null };
+    return { providers: [], unknown: detail ?? messageOf(error), ...(fix ? { unknown_fix: fix } : {}) };
+  }
+}
+
 async function started(context: PluginContext): Promise<Running> {
   const routing = required<Routing>(context, "routing");
   const anthropic = required<Anthropic>(context, "anthropic");
   const log = required<Log>(context, "weivel.log");
+  const session = required<Session>(context, "session");
   const enums = enumsOf(context, { routing, anthropic, log });
   const settings = await readSettings(required<Config>(context, "weivel.config"));
   const providerType = context.capability<Provider>(PROVIDER_CAPABILITY);
@@ -91,7 +107,7 @@ async function started(context: PluginContext): Promise<Running> {
   const catalog = await Catalog.opened({ providers, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, writeLog, now: Date.now });
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(providerType, () => catalog.noticed());
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), writeLog };
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), sessionPlan: () => planOf(session), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     proxy.port = await listening(routing, settings, server);

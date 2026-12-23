@@ -74,8 +74,8 @@ function end(run: Running, provider: string): void {
 function expectRefused(answer: Answer, why: string): void {
   expect(answer.status, answer.body).toBe(503);
   expect(JSON.parse(answer.body)).toMatchObject({ type: "error", error: { type: "api_error", message: expect.stringContaining(why) } });
-  expect(answer.body).toContain("restart");
-  expect(answer.headers["x-should-retry"], answer.body).toBe(answer.body.includes("has not answered yet") ? undefined : "false");
+  expect(answer.body).toMatch(/start again|try again/);
+  expect(answer.headers["x-should-retry"], answer.body).toBe(/has not answered yet|not there yet/.test(answer.body) ? undefined : "false");
 }
 
 /** Asks for each model in turn, expecting every one refused for `why`. */
@@ -173,6 +173,72 @@ function providerInstall(id: string, mode: string, settings: Record<string, unkn
     config: { defaults: {} },
   };
   return { manifest, bundle: providerBundle, settings: { mode, name: id, model: MODEL, ...settings } };
+}
+
+/** A provider of a layer in another language, which this run of the typescript layer alone never reaches. */
+function farProviderInstall(): Install {
+  const install = providerInstall("far", "plain");
+  return { ...install, manifest: { ...install.manifest, language: "c" } };
+}
+
+/** Writes what a window's launch notes of the session: where the c layer listens and what became of it. */
+function noteLayer(home: Home, repair: Record<string, unknown>): void {
+  const wire = join(dirname(home.processes), "wire");
+  mkdirSync(wire, { recursive: true });
+  writeFileSync(join(wire, `${HOST_ID}.json`), JSON.stringify({ secret: "0".repeat(64), endpoints: { c: join(home.base, "c.sock") }, repairs: { c: repair } }));
+}
+
+/** Lays the session out as a launch does: the proxy holds the front door, and `repair` is noted of the c layer beside it. */
+function formedWith(home: Home, repair: Record<string, unknown>): void {
+  noteLayer(home, repair);
+  const bundles = dirname(dirname(home.installs.find(({ id }) => id === "claude-code-proxy")!.bundle));
+  const standard = join(bundles, HOST_ID, "1.0.0");
+  mkdirSync(standard, { recursive: true });
+  writeFileSync(join(standard, "host.json"), JSON.stringify({ plugins: ["claude-code-proxy"] }));
+}
+
+const LATE = "is still starting";
+
+/** The repair of a layer that is late, which a window that watches renews. */
+function late(): Record<string, unknown> {
+  const now = Date.now();
+  return { state: "again", text: "the window was told", why: LATE, due: now, started: now, until: now + RUN_BOUND };
+}
+
+/** Every request that carries a prompt or asks for models. */
+const EVERY_ASKING = [
+  { path: "/v1/messages", body: MESSAGES },
+  { path: "/v1/messages", body: STREAMED_MESSAGES },
+  { path: "/v1/messages/count_tokens", body: MESSAGES },
+  { path: "/v1/messages/batches", body: JSON.stringify({ requests: [] }) },
+  { path: "/v1/messages", body: "no json" },
+  { method: "GET", path: "/v1/models" },
+  { method: "GET", path: `/v1/models/${MODEL}` },
+];
+
+/** Has alpha be enabled and not installed as the session began, as after a cleared cache. */
+function withoutAlphasBundle(home: Home): void {
+  rmSync(home.installs.find(({ id }) => id === "alpha")!.bundle, { recursive: true });
+  const file = join(dirname(home.processes), "wire", `${HOST_ID}.plugins`);
+  const { planned } = JSON.parse(readFileSync(file, "utf8"));
+  delete planned.alpha;
+  writeFileSync(file, JSON.stringify({ planned, missing: { alpha: true } }));
+}
+
+/** Disables a plugin as its user does beside an open window. */
+function disable(home: Home, id: string): void {
+  const file = join(home.base, "portable", "settings.json");
+  const settings = JSON.parse(readFileSync(file, "utf8"));
+  settings.plugins[id].enabled = false;
+  writeFileSync(file, JSON.stringify(settings));
+}
+
+/** Ends the front door and starts another for the same session, as whoever watches it does. */
+async function replaced(run: Running): Promise<void> {
+  await run.host.stop();
+  const log = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+  running.push({ ...run, host: await startHost({ hostLibraryPath: run.home.runtime, arguments: [LANGUAGE, HOST_ID], log }) });
+  running.splice(running.indexOf(run), 1);
 }
 
 async function started(installs: readonly Install[], prepared: (home: Home) => void = () => undefined): Promise<Running> {
@@ -890,6 +956,65 @@ describe("what the proxy sends upstream", () => {
     for (const what of asked) expect((await sent(port, what)).status, `${what.path} ${JSON.stringify(what)}`).toBe(400);
 
     expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it("is nothing while a provider of the session is late, which each 503 names and Claude Code repeats", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, late()));
+    for (const asked of EVERY_ASKING) await sent(port, asked);
+    const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    expectRefused(answer, `the provider far is not there yet, as the c layer ${LATE}`);
+    expect(answer.headers.connection).toBe("close");
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it("is nothing after a provider of the session was given up, whose 503 says why and is not repeated", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, { state: "away", cause: "given up", text: "the window was told", why: "ended 4 times" }));
+    for (const asked of EVERY_ASKING) await sent(port, asked);
+    const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    expectRefused(answer, "the provider far is not running, as the c layer ended 4 times");
+    expect(answer.headers.connection).not.toBe("close");
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it("is nothing while it cannot be told how the session's providers stand", async () => {
+    const port = await freePort();
+    const { home } = await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, late()));
+    writeFileSync(join(dirname(home.processes), "wire", `${HOST_ID}.json`), "{");
+    for (const asked of EVERY_ASKING) await sent(port, asked);
+    expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), "it cannot be told which providers this session has");
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it.each([
+    ["written in the proxy's language", () => providerInstall("alpha", "plain"), "alpha", {}],
+    ["of another layer", () => farProviderInstall(), "far", {}],
+    ["that has not answered yet", () => providerInstall("alpha", "plain", { modelsDelay: "60000" }), "alpha", {}],
+  ])("is nothing after a provider %s was disabled and the front door replaced", async (_which, provider, id) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), provider()], (home) => formedWith(home, late()));
+    disable(run.home, id);
+    await replaced(run);
+    for (const asked of EVERY_ASKING) await sent(port, asked);
+    expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), `the provider ${id} is not running, as it was disabled while this session was open`);
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it("is nothing while a plugin of the session is enabled and not installed, whose 503 says what to do", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")], withoutAlphasBundle);
+    expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), "as alpha is enabled and not installed, so nothing serves claude-sonnet-4-5: install it or disable it");
+    expect(upstream.received).toEqual([]);
+    disable(run.home, "alpha");
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).headers["x-upstream"]).toBe("fake");
+  }, RUN_BOUND);
+
+  it("is served by the provider that runs while another is late", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port), providerInstall("alpha", "plain"), farProviderInstall()], (home) => formedWith(home, late()));
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(200);
+    expect(upstream.received).toEqual([]);
   }, RUN_BOUND);
 
   it("is everything again in a session started without the provider", async () => {
