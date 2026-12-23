@@ -222,7 +222,7 @@ export interface Routing {
   }): Promise<{ target: string; headers: readonly Pair[] }>;
   reply_headers(input: { argument: { headers: readonly Pair[]; rewritten: number } }): Promise<{ headers: readonly Pair[] }>;
   arrival(input: { argument: { path: string; headers: readonly Pair[]; port: number } }): Promise<ArrivalAnswer>;
-  port(input: { argument: { value: unknown; settings_file: unknown; failure?: { in_use: number; detail: string } } }): Promise<{ port: number; address: string }>;
+  port(input: { argument: { value: unknown; interface_command: unknown; failure?: { in_use: number; detail: string } } }): Promise<{ port: number; address: string }>;
   failure(input: { argument: { reason: number; upstream?: unknown; detail: string } }): Promise<FailureAnswer>;
   catalog_open(input: { argument: { now: number; profile: RoutingProfile; settings: unknown } }): Promise<CatalogOpenAnswer>;
   catalog_event(input: { argument: CatalogEventArgument }): Promise<CatalogEventAnswer>;

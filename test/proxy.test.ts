@@ -739,7 +739,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
       refused: expect.stringContaining(`claude-code-proxy is enabled but did not start: its activate threw: port ${port} on 127.0.0.1 is already in use, so the proxy cannot listen; fix: stop what listens on port ${port}`),
       fix: "fix or disable claude-code-proxy",
     });
-    expect(readyRecord(run.home).refused).toContain(`set proxy.port in ${run.home.installs.find((install) => install.id === "claude-code-proxy")!.settings_file} to a free port`);
+    expect(readyRecord(run.home).refused).toContain("or choose a free one as proxy.port with claude-code-loader loader settings");
   }, RUN_BOUND);
 });
 

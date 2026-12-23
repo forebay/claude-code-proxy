@@ -78,7 +78,7 @@ function listened(server: Server, port: number, address: string): Promise<NodeJS
 
 /** Listens where C's `port` answers for the setting; a listen that fails is refused in C's words. */
 async function listening(routing: Routing, settings: ProxySettings, server: Server): Promise<number> {
-  const argument = { value: settings.port, settings_file: settings.settingsFile };
+  const argument = { value: settings.port, interface_command: settings.interfaceCommand };
   const { port, address } = await refusalAsError(routing.port({ argument }));
   const error = await listened(server, port, address);
   if (error === undefined) return port;
