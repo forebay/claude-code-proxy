@@ -485,14 +485,14 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(probe()?.handledMaxTokens.map((limit) => (limit === null ? null : Number(limit)))).toEqual([321, 16]);
   }, RUN_BOUND);
 
-  it("names the loader's login command when no provider offers the model", async () => {
+  it("names the command that opens the interface when no provider offers the model", async () => {
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain", { emptyUntilAsk: "1000" })]);
 
     const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
 
     expect(answer.status, answer.body).toBe(503);
-    expect(JSON.parse(answer.body).error.message).toContain("log a provider in with spisor-host action claude-code-loader alpha login");
+    expect(JSON.parse(answer.body).error.message).toContain("sign in to a provider or map the model in the interface, which claude-code-loader opens, or set routing.modelMap in ");
   }, RUN_BOUND);
 
   it("logs an answer C refuses once, counts it as failed and asks again after the usual pause", async () => {

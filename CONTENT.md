@@ -152,7 +152,7 @@ Read on 2026-12-22 under `https://code.claude.com/docs/en/`: [1] `data-usage`, [
 
 `plugin.json`'s `config.defaults` hold `upstream`, `proxy.port` (34567) and the placeholder credential
 `proxy.placeholderAuthorization`, and the routing profile under `routing`: the tier source provider, tier order and
-fallback, the tier pattern, the native model pattern, the default limits and the login command the no-model reply
+fallback, the tier pattern, the native model pattern, the default limits and the command the no-model reply
 names. A stored model map goes under `routing.modelMap`, each slot a list of `{provider, model}` or `{ownLogin: true}`. `settings` declares
 each of those defaults by its dotted key, with its type, its layer (portable) and its label, which is what
 spisor-interface lists as the proxy's settings.

@@ -31,7 +31,7 @@
         "nativeModelPattern": "^claude-",
         "defaultContext": 0,
         "defaultOutput": 64000,
-        "loginCommand": "spisor-host action claude-code-loader"
+        "interfaceCommand": "claude-code-loader"
       }
     }
   },
@@ -46,7 +46,7 @@
     "routing.nativeModelPattern": {"type": "text", "layer": "portable", "label": "Pattern of models the upstream serves"},
     "routing.defaultContext": {"type": "number", "layer": "portable", "label": "Context window of a model whose provider states none, 0 for unknown"},
     "routing.defaultOutput": {"type": "number", "layer": "portable", "label": "Most tokens asked of a model whose provider states no output limit"},
-    "routing.loginCommand": {"type": "text", "layer": "portable", "label": "Login command named in a refusal"},
+    "routing.interfaceCommand": {"type": "text", "layer": "portable", "label": "Command that opens the interface, named in a refusal"},
     "routing.modelMap": {
       "type": "structured",
       "layer": "portable",
