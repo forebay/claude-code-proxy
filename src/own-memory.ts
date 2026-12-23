@@ -13,9 +13,16 @@ export interface Refusal {
   readonly isOfLogin: boolean;
 }
 
+function tellsOnce(told: Map<string, Set<string | undefined>>, what: string, window: string | undefined): boolean {
+  const windows = told.get(what) ?? new Set();
+  const tells = !windows.has(window);
+  told.set(what, windows.add(window));
+  return tells;
+}
+
 /**
  * What the proxy remembers of the application's own service from one request to the next: until when each login is limited
- * for a model, and which logins it refused.
+ * for a model, which logins it refused, and what a window was told of a refused login or key.
  *
  * @implNote A login is told from another by a digest under a key drawn as this starts, which is worth nothing to who
  * reads it: the login itself is kept nowhere.
@@ -26,6 +33,8 @@ export class OwnMemory {
   readonly #refused = new Map<string, Refused>();
   /** The windows each refused login was told of in. */
   readonly #told = new Map<string, Set<string | undefined>>();
+  /** The windows told that the key a provider needs for a model is refused. */
+  readonly #toldOfKey = new Map<string, Set<string | undefined>>();
 
   /** What the login in `credentials` is told apart by. */
   loginOf(credentials: readonly Pair[]): string {
@@ -68,10 +77,16 @@ export class OwnMemory {
 
   /** Whether the login's refusal is to be told in this window now, which it is once in each. */
   tellsRefusal(login: string, window: string | undefined): boolean {
-    const windows = this.#told.get(login) ?? new Set();
-    const tells = !windows.has(window);
-    this.#told.set(login, windows.add(window));
-    return tells;
+    return tellsOnce(this.#told, login, window);
+  }
+
+  /** Whether this window is to be told now that the key for the target is refused, which it is once until the key is taken. */
+  tellsKeyRefusal(target: string, window: string | undefined): boolean {
+    return tellsOnce(this.#toldOfKey, target, window);
+  }
+
+  keyTaken(target: string): void {
+    this.#toldOfKey.delete(target);
   }
 
   /** The refused logins of a window, none for a request that names no window. */

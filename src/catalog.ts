@@ -70,12 +70,14 @@ export class Catalog {
   /** Which provider each implementation answered to be. */
   readonly #answeredAs = new WeakMap<Provider, string>();
   #withheld: ReadonlySet<string> = new Set();
+  #settings: unknown;
   #byName = new Map<string, Provider>();
   #named = 0;
   #released = false;
 
   private constructor(options: CatalogOptions, handle: Handle) {
     this.#options = options;
+    this.#settings = options.settings;
     this.#handle = handle;
   }
 
@@ -101,6 +103,16 @@ export class Catalog {
   /** Has routing take these providers for ones that are not there, from the next read on until they are named no more. */
   withhold(providers: ReadonlySet<string>): void {
     this.#withheld = providers;
+  }
+
+  /** Has routing read the model map from this settings record, from the next read on. */
+  follow(settings: unknown): void {
+    this.#settings = settings;
+  }
+
+  /** Has the providers asked anew for their models, once one says that a model it listed is no more. */
+  async modelGone(): Promise<void> {
+    await this.#reported(this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_MODEL_GONE);
   }
 
   /**
@@ -174,7 +186,8 @@ export class Catalog {
     if (this.#released) return undefined;
     let answer: CatalogEventAnswer;
     try {
-      answer = await this.#event({ kind, implementations: this.#offered() });
+      const isRead = kind === this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_READ;
+      answer = await this.#event({ kind, implementations: this.#offered(), ...(isRead ? { settings: this.#settings } : {}) });
     } catch (error) {
       this.#warn(error);
       return undefined;

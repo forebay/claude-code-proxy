@@ -79,6 +79,15 @@ export class OwnService {
     return this.#memory.tellsRefusal(this.#login, this.#window);
   }
 
+  /** tellsRefusal for the key that `target`, a provider's model, needs. */
+  tellsKeyRefusal(target: string): boolean {
+    return this.#memory.tellsKeyRefusal(target, this.#window);
+  }
+
+  keyTaken(target: string): void {
+    this.#memory.keyTaken(target);
+  }
+
   /**
    * Sends the request without the thinking other providers left in it, hands a good answer on as it comes, and answers the
    * report of how it went, or undefined once the client went away or a good answer broke off.

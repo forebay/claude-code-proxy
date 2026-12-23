@@ -196,6 +196,8 @@ export interface CatalogEventArgument {
   readonly failed?: number;
   readonly message?: string;
   readonly timer?: number;
+  /** The user's settings record as it is now, which only a READ carries. */
+  readonly settings?: unknown;
 }
 
 export interface CatalogEventAnswer {
@@ -336,6 +338,8 @@ export interface Session {
   providers_of(input: { argument: { service: string } }): Promise<{ plugins: readonly PlannedProvider[] }>;
   /** The plugins the user switched off, as the settings last said while `unread` says why they cannot be read. */
   switched_off(input: Record<string, never>): Promise<{ ids: readonly string[]; unread?: string | null }>;
+  /** One of this plugin's settings as it stands, as JSON, neither member for one without a value; `unread` says why it cannot be told. */
+  setting(input: { argument: { key: string } }): Promise<{ json?: string | null; unread?: string | null }>;
 }
 
 export interface Log {
@@ -348,14 +352,14 @@ export interface Log {
  */
 export const ROUTING_ENUM_NAMES = {
   forebay_arrival_kind: ["FOREBAY_ARRIVAL_HEALTH", "FOREBAY_ARRIVAL_REFUSE"],
-  forebay_notice_kind: ["FOREBAY_NOTICE_LOGIN_REFUSED"],
+  forebay_notice_kind: ["FOREBAY_NOTICE_LOGIN_REFUSED", "FOREBAY_NOTICE_KEY_REFUSED"],
   forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION", "FOREBAY_STEP_CALL_OWN_SERVICE", "FOREBAY_STEP_ANSWER_OWN_SERVICE"],
   forebay_operation: ["FOREBAY_OPERATION_MESSAGE", "FOREBAY_OPERATION_COUNT_TOKENS", "FOREBAY_OPERATION_OTHER_PROMPT", "FOREBAY_OPERATION_ANSWERED_HERE"],
   forebay_report_kind: ["FOREBAY_REPORT_RESPONSE", "FOREBAY_REPORT_STREAMED", "FOREBAY_REPORT_STREAM_FAILED", "FOREBAY_REPORT_THROWN", "FOREBAY_REPORT_FAILURE"],
   forebay_reply_kind: ["FOREBAY_REPLY_PROVIDER_FAILURE", "FOREBAY_REPLY_RATE_LIMITED"],
   forebay_failure_reason: ["FOREBAY_UPSTREAM_UNREACHABLE", "FOREBAY_REQUEST_FAILED"],
   forebay_log_level: ["FOREBAY_LOG_WARN"],
-  forebay_catalog_event_kind: ["FOREBAY_CATALOG_READ", "FOREBAY_CATALOG_NO_MODEL", "FOREBAY_CATALOG_ANSWERED", "FOREBAY_CATALOG_TIMER"],
+  forebay_catalog_event_kind: ["FOREBAY_CATALOG_READ", "FOREBAY_CATALOG_NO_MODEL", "FOREBAY_CATALOG_ANSWERED", "FOREBAY_CATALOG_TIMER", "FOREBAY_CATALOG_MODEL_GONE"],
   forebay_catalog_timer_kind: ["FOREBAY_CATALOG_ROUND_CLOSE", "FOREBAY_CATALOG_PERIOD"],
   forebay_catalog_timer_change: ["FOREBAY_CATALOG_SET"],
   weivel_status: ["WEIVEL_STATUS_OUT_OF_MEMORY"],
