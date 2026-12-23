@@ -4,7 +4,6 @@ import type { CatalogEventAnswer, CatalogEventArgument, CatalogModel, CatalogPro
 /** What routing reads of the providers as the catalog stands. */
 export interface Snapshot {
   readonly names: string[];
-  readonly byName: ReadonlyMap<string, Provider>;
   readonly catalog: readonly CatalogProvider[];
   readonly slots: readonly Slot[];
   /** The models as a listing tells them. */
@@ -21,6 +20,12 @@ export interface CatalogOptions {
   readonly settings: unknown;
   readonly writeLog: (lines: readonly LogLine[]) => void;
   readonly now: () => number;
+}
+
+/** What a plugin's provider answered last: the name it goes by, and the models it offers. */
+interface Offer {
+  readonly name: string;
+  readonly models: ReadonlySet<string>;
 }
 
 type EventFacts = Omit<CatalogEventArgument, "catalog" | "now">;
@@ -69,8 +74,8 @@ export class Catalog {
   readonly #timers = new Map<string, NodeJS.Timeout>();
   readonly #parked = new Map<number, (() => void)[]>();
   readonly #names = new WeakMap<Provider, string>();
-  /** The name each plugin's provider answered last, by which the user's map knows it. */
-  readonly #answeredAs = new Map<string, string>();
+  /** What each plugin's provider answered last, by whose name the user's map knows it. */
+  readonly #offers = new Map<string, Offer>();
   #withheld: ReadonlySet<string> = new Set();
   #settings: unknown;
   #byName = new Map<string, Provider>();
@@ -109,7 +114,20 @@ export class Catalog {
 
   /** The name the plugin's provider goes by, which it may have chosen freely, or the plugin's id while it answered none. */
   providerOf(plugin: string): string {
-    return this.#answeredAs.get(plugin) ?? plugin;
+    return this.#offers.get(plugin)?.name ?? plugin;
+  }
+
+  /**
+   * The provider to ask for the model of the one that goes by `name`, or why nobody is, as the beginning of a sentence.
+   * @implNote Of two plugins of one name each is asked for what it alone offers, one that is withheld counted too, so that
+   * neither gets what the user sends the other.
+   */
+  whoOffers(name: string, model: string): Provider | string {
+    const named = this.#options.providers().filter((provider) => this.#offerOf(provider)?.name === name);
+    const [first, second] = named.length > 1 ? named.filter((provider) => this.#offerOf(provider)!.models.has(model)) : named;
+    if (second !== undefined) return `the plugins ${this.#options.pluginOf(first!)} and ${this.#options.pluginOf(second)} both offer ${model} as ${name}`;
+    if (first === undefined) return named.length > 1 ? `no plugin that goes by ${name} offers ${model}` : `the provider ${name} is not running any more`;
+    return this.#isWithheld(first) ? `the provider ${name} was switched off` : first;
   }
 
   /** Has routing read the model map from this settings record, from the next read on. */
@@ -130,10 +148,9 @@ export class Catalog {
     void this.#reported(this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_READ);
   }
 
-  /** The snapshot after a step found no model, once it reported NO_MODEL and waited on the round C named. */
-  async refreshed(): Promise<Snapshot> {
+  /** Settles once the models were asked for anew, or an open round that asks for them closed, as a step that found none wants. */
+  async refreshed(): Promise<void> {
     await this.#requested(this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_NO_MODEL);
-    return this.#read();
   }
 
   release(): void {
@@ -164,6 +181,11 @@ export class Catalog {
     return offered.map(([name]) => name);
   }
 
+  #offerOf(provider: Provider): Offer | undefined {
+    const plugin = this.#options.pluginOf(provider);
+    return plugin === undefined ? undefined : this.#offers.get(plugin);
+  }
+
   /** @implNote One whose plugin cannot be told is on its way out, and may be of a plugin that is withheld. */
   #isWithheld(provider: Provider): boolean {
     const plugin = this.#options.pluginOf(provider);
@@ -173,16 +195,13 @@ export class Catalog {
   async #read(): Promise<Snapshot> {
     if (this.#released) throw new Error("the catalog was released, so the proxy is stopping");
     const read = await this.#options.routing.catalog_read({ argument: { catalog: this.#handle } });
-    const names = read.providers.map((answer) => answer.provider);
-    const byName = new Map<string, Provider>();
     read.implementations.forEach((implementation, index) => {
       const provider = this.#byName.get(implementation);
-      if (provider === undefined) return;
-      byName.set(names[index]!, provider);
-      const plugin = this.#options.pluginOf(provider);
-      if (plugin !== undefined) this.#answeredAs.set(plugin, names[index]!);
+      const plugin = provider === undefined ? undefined : this.#options.pluginOf(provider);
+      const { provider: name, models } = read.providers[index]!;
+      if (plugin !== undefined) this.#offers.set(plugin, { name, models: new Set((models ?? []).map(({ id }) => id)) });
     });
-    return { names, byName, catalog: read.providers, slots: read.slots, listed: listedModels(read.entries, read.providers) };
+    return { names: read.providers.map(({ provider }) => provider), catalog: read.providers, slots: read.slots, listed: listedModels(read.entries, read.providers) };
   }
 
   async #requested(kind: number): Promise<void> {

@@ -94,6 +94,7 @@ export interface OwnServiceArgument {
   readonly refused_at: number;
   readonly is_refused_login: number;
   readonly sign_in: string;
+  readonly login: string;
 }
 
 export interface StepArgument {
@@ -161,6 +162,8 @@ export interface ArrivalAnswer {
   /** 1 for a request refused for its secret, `notice` then being what the user may be told. */
   readonly is_stranger?: number;
   readonly notice?: string;
+  /** What goes out with a refusal beside the headers of its body. */
+  readonly headers?: readonly Pair[];
 }
 
 export interface LimitsAnswer {
@@ -236,7 +239,7 @@ export interface Routing {
     };
   }): Promise<{ target: string; headers: readonly Pair[] }>;
   reply_headers(input: { argument: { headers: readonly Pair[]; rewritten: number } }): Promise<{ headers: readonly Pair[] }>;
-  arrival(input: { argument: { path: string; headers: readonly Pair[]; port: number; secret: string } }): Promise<ArrivalAnswer>;
+  arrival(input: { argument: { path: string; headers: readonly Pair[]; port: number; secret: string; earlier_secrets: readonly string[] } }): Promise<ArrivalAnswer>;
   port(input: { argument: { value: unknown; interface_command: unknown; failure?: { in_use: number; detail: string } } }): Promise<{ port: number; address: string }>;
   failure(input: { argument: { reason: number; upstream?: unknown; detail: string } }): Promise<FailureAnswer>;
   catalog_open(input: { argument: { now: number; profile: RoutingProfile; settings: unknown } }): Promise<CatalogOpenAnswer>;
@@ -338,6 +341,11 @@ export interface Config {
   get_tree(input: { key: string }): Promise<unknown>;
 }
 
+export interface SessionEntry {
+  readonly secret: string;
+  readonly earlier: readonly string[];
+}
+
 /** runtime's `session`, one of the plugin's scope. */
 export interface Session {
   providers_of(input: { argument: { service: string } }): Promise<{ plugins: readonly PlannedProvider[] }>;
@@ -345,8 +353,8 @@ export interface Session {
   switched_off(input: Record<string, never>): Promise<{ ids: readonly string[]; unread?: string | null }>;
   /** One of this plugin's settings as it stands, as JSON, neither member for one without a value; `unread` says why it cannot be told. */
   setting(input: { argument: { key: string } }): Promise<{ json?: string | null; unread?: string | null }>;
-  /** The secret the path of every request of this session's windows begins with, refused when there is none. */
-  entry(input: Record<string, never>): Promise<{ secret: string }>;
+  /** The secret the path of every request of this session's windows begins with, refused when there is none, and those of sessions before. */
+  entry(input: Record<string, never>): Promise<SessionEntry>;
 }
 
 export interface Log {
@@ -359,10 +367,10 @@ export interface Log {
  */
 export const ROUTING_ENUM_NAMES = {
   forebay_arrival_kind: ["FOREBAY_ARRIVAL_HEALTH", "FOREBAY_ARRIVAL_REFUSE"],
-  forebay_notice_kind: ["FOREBAY_NOTICE_LOGIN_REFUSED", "FOREBAY_NOTICE_KEY_REFUSED"],
+  forebay_notice_kind: ["FOREBAY_NOTICE_LOGIN_REFUSED", "FOREBAY_NOTICE_KEY_REFUSED", "FOREBAY_NOTICE_LOGIN_MISSING"],
   forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION", "FOREBAY_STEP_CALL_OWN_SERVICE", "FOREBAY_STEP_ANSWER_OWN_SERVICE"],
   forebay_operation: ["FOREBAY_OPERATION_MESSAGE", "FOREBAY_OPERATION_COUNT_TOKENS", "FOREBAY_OPERATION_OTHER_PROMPT", "FOREBAY_OPERATION_ANSWERED_HERE"],
-  forebay_report_kind: ["FOREBAY_REPORT_RESPONSE", "FOREBAY_REPORT_STREAMED", "FOREBAY_REPORT_STREAM_FAILED", "FOREBAY_REPORT_THROWN", "FOREBAY_REPORT_FAILURE"],
+  forebay_report_kind: ["FOREBAY_REPORT_RESPONSE", "FOREBAY_REPORT_STREAMED", "FOREBAY_REPORT_STREAM_FAILED", "FOREBAY_REPORT_THROWN", "FOREBAY_REPORT_FAILURE", "FOREBAY_REPORT_UNASKED"],
   forebay_reply_kind: ["FOREBAY_REPLY_PROVIDER_FAILURE", "FOREBAY_REPLY_RATE_LIMITED"],
   forebay_failure_reason: ["FOREBAY_UPSTREAM_UNREACHABLE", "FOREBAY_REQUEST_FAILED"],
   forebay_log_level: ["FOREBAY_LOG_WARN"],

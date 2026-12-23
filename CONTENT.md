@@ -98,11 +98,12 @@ is late joins only while nobody is connected to the proxy.
 
 A session keeps the providers it began with until its last window closes. **One switched off meanwhile gets no
 prompt from that moment**, from any window. A model only it serves is a 503 that names it, so no prompt and no earlier turn
-goes to Anthropic for it. Before each request, and again right before a provider is called, the proxy asks runtime's
+goes to Anthropic for it. Before each request, and again after each target that failed, the proxy asks runtime's
 `session` which are off, which reads the loader's settings files and nothing else. An answer that is running ends as it is,
 and one switched on again serves the next request. Settings that cannot be read, as while an editor writes them, leave every
 provider as it was, and the log says so once. A provider is switched off with the plugin that provides it, which
-the plugin host says, whatever name it answers; the map and every message know it by that name. One enabled
+the plugin host says, whatever name it answers; the map and every message know it by that name. Of two plugins that answer
+one name each is asked for what it alone offers, also while one of them is off, and neither for a model both offer. One enabled
 since takes no conversation away from Anthropic in the
 middle of it, and joins the next session. The reason a provider is missing can hold paths and a plugin's own words, so it goes
 to Claude Code's screen and the log alone, never upstream.
@@ -119,7 +120,9 @@ which the manifest asks for with `frontDoor.entry`. The proxy asks runtime's `se
 without it, and again before each request. `routing`'s `arrival` compares it before anything else is looked at and answers
 the path without it, so nothing after that can log it, answer it or send it on. A request without it is a 403; `/health` alone
 stays open, and says nothing. The log says the first one that is refused and at the end how many there were, never
-what they asked for, and each window is told once, before the next answer of a provider.
+what they asked for, and each window is told once, before the next answer of a provider. A window left over from a session
+that ended is no such program: `session` tells the last eight secrets too, and one of them gets a 503 that says to close it
+and start again. A 403 would have Claude Code take the user's own login for refused.
 
 What this does not keep out: a program with the user's own rights, which can read the secret and the keys as well, and one
 that Claude Code starts, which inherits its variables. Claude Code shows the address in `/status`, and writes it to its debug
@@ -131,7 +134,13 @@ file and, with its model discovery on, to its cache.
 Before each request the proxy asks runtime's `session` for `routing.modelMap` as it stands and hands it to the catalog. A file
 that is cut short or gone, or that holds no map, leaves the models as they were, and the log says so once. The rest of the
 settings are read at the start. A window asks by a tier's name (`opus`), so it follows; its own login newly chosen for a tier
-is the exception, since that login answers only Claude Code's own names, and the 503 says to open a new window.
+is the exception, since that login answers only Claude Code's own names, and a window opened without it sends none. The next
+target answers there, and the window is told so once, before an answer; with nobody behind it the 503 says to open a new one.
+A model that was added a moment ago is not listed yet, so the first prompt after such a change waits for its provider's list.
+
+**A prompt that runs follows the map too.** Both are read again after each target that failed, which may take minutes: one the
+user took out by then gets nothing, their own login above all, and one they put in may be asked. No target is asked twice
+for one prompt, as a vendor may have done the work of a call that ended in a 504.
 
 **A provider that cannot serve leaves the prompt to the next target** as one that is limited does: at a 401, 402, 403, 410, 502,
 503, 504 or 529, which a paused endpoint and a refused key are too. A 400 or 500 stays Claude Code's. A refused key is told in the

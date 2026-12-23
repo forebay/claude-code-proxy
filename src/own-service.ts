@@ -8,6 +8,8 @@ import { pairsOf } from "./wire.js";
 const FIRST_FAILED_STATUS = 400;
 /** What the user does in Claude Code to sign in again. */
 const SIGN_IN = "type /login";
+/** What a sentence calls that login. */
+const LOGIN = "Claude login";
 
 /** One request as the application sent it, which C may send to the application's own service on the login it came with. */
 export interface OwnRequest {
@@ -58,6 +60,7 @@ export class OwnService {
       refused_at: refusal?.at ?? 0,
       is_refused_login: refusal?.isOfLogin === true ? 1 : 0,
       sign_in: SIGN_IN,
+      login: LOGIN,
       ...(rest === undefined ? {} : { has_rest_until: 1, rest_until: rest }),
     };
   }
@@ -86,6 +89,11 @@ export class OwnService {
   /** tellsRefusal for the key that `target`, a provider's model, needs. */
   tellsKeyRefusal(target: string): boolean {
     return this.#memory.tellsKeyRefusal(target, this.#window);
+  }
+
+  /** tellsRefusal for a window that was opened without the login. */
+  tellsMissingLogin(): boolean {
+    return this.#memory.tellsMissingLogin(this.#window);
   }
 
   keyTaken(target: string): void {

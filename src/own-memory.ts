@@ -36,6 +36,9 @@ export class OwnMemory {
   /** The windows told that the key a provider needs for a model is refused. */
   readonly #toldOfKey = new Map<string, Set<string | undefined>>();
 
+  /** The windows told that they were opened without the login the user chose. */
+  readonly #toldOfNoLogin = new Set<string | undefined>();
+
   /** What the login in `credentials` is told apart by. */
   loginOf(credentials: readonly Pair[]): string {
     const written = credentials.map(({ name, value }) => [name.toLowerCase(), value]).sort(([left], [right]) => (left! < right! ? -1 : 1));
@@ -83,6 +86,13 @@ export class OwnMemory {
   /** Whether this window is to be told now that the key for the target is refused, which it is once until the key is taken. */
   tellsKeyRefusal(target: string, window: string | undefined): boolean {
     return tellsOnce(this.#toldOfKey, target, window);
+  }
+
+  /** Whether this window is to be told now that it cannot use the login, which it is once. */
+  tellsMissingLogin(window: string | undefined): boolean {
+    const tells = !this.#toldOfNoLogin.has(window);
+    this.#toldOfNoLogin.add(window);
+    return tells;
   }
 
   keyTaken(target: string): void {
