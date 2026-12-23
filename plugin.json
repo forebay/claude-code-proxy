@@ -50,8 +50,8 @@
     "routing.modelMap": {
       "type": "structured",
       "layer": "portable",
-      "label": "Model map: each tier's chain of providers and models",
-      "shape": {"record": {"list": {"fields": {"provider": "non-empty-text", "model": "non-empty-text", "name": "text"}, "required": ["provider", "model"]}}}
+      "label": "Model map: each tier's chain of providers' models and your own login",
+      "shape": {"record": {"list": {"any": [{"fields": {"ownLogin": "on"}, "required": ["ownLogin"]}, {"fields": {"provider": "non-empty-text", "model": "non-empty-text", "name": "text"}, "required": ["provider", "model"]}]}}}
     }
   },
   "frontDoor": {

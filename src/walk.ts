@@ -1,6 +1,7 @@
 import type { ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import type { OwnService } from "./own-service.js";
 import { Relay } from "./relay.js";
 import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Provider, ProviderHandleAnswer, Report, Routing, SessionPlan, StepAnswer, StepArgument } from "./services.js";
 import type { ProxySettings } from "./settings.js";
@@ -19,6 +20,7 @@ export interface Walker {
   readonly sessionPlan: () => Promise<SessionPlan>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
   readonly passThrough: () => Promise<void>;
+  readonly ownService: OwnService;
   readonly estimateTokens: () => Promise<void>;
 }
 
@@ -60,6 +62,7 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
     refreshed: exchange.refreshed ? 1 : 0,
     login_command: settings.loginCommand,
     settings_file: settings.settingsFile,
+    own_service: exchange.walker.ownService.argumentFor(exchange.request.model),
     ...(before === undefined ? {} : { served_by: before }),
     ...(exchange.session === undefined ? {} : { session: exchange.session }),
     ...(walk === undefined ? {} : { walk }),
@@ -70,13 +73,15 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
 async function stepped(exchange: Exchange, walk?: Handle, report?: Report): Promise<StepAnswer> {
   const answer = await exchange.walker.routing.step({ argument: argumentOf(exchange, walk, report) });
   exchange.walker.writeLog(answer.log);
+  if (answer.has_rest_until === 1) exchange.walker.ownService.rested(exchange.request.model, answer.rest_until!);
   return answer;
 }
 
-/** Notes which provider answered the model asked for, once it did. */
+/** Notes which provider answered the model asked for, once one did. */
 function noteServed(exchange: Exchange, answer: StepAnswer, report: Report): void {
   const { FOREBAY_REPORT_RESPONSE, FOREBAY_REPORT_STREAMED } = exchange.walker.enums.routing.forebay_report_kind;
-  if (report.kind === FOREBAY_REPORT_RESPONSE || report.kind === FOREBAY_REPORT_STREAMED) exchange.walker.servedBy.set(exchange.request.model ?? "", answer.provider!);
+  if (typeof answer.provider !== "string") return;
+  if (report.kind === FOREBAY_REPORT_RESPONSE || report.kind === FOREBAY_REPORT_STREAMED) exchange.walker.servedBy.set(exchange.request.model ?? "", answer.provider);
 }
 
 function drawnToken(): bigint {
@@ -145,7 +150,7 @@ function called(exchange: Exchange, answer: StepAnswer): Promise<Report | undefi
 async function answered(exchange: Exchange, provider: Provider, served: ProviderHandleAnswer): Promise<Report | undefined> {
   const { enums } = exchange.walker;
   if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_RESPONSE) {
-    const body = await exchange.walker.anthropic.encode_response({ argument: { response: served.response } });
+    const body = await exchange.walker.anthropic.encode_response({ argument: { response: served.response, shares_conversation: 1 } });
     writeBody(exchange.response, body.status, body.headers, body.bytes);
     return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_RESPONSE };
   }
@@ -203,6 +208,11 @@ async function performed(exchange: Exchange, answer: StepAnswer): Promise<Report
       return undefined;
     case step.FOREBAY_STEP_CALL_PROVIDER:
       return called(exchange, answer);
+    case step.FOREBAY_STEP_CALL_OWN_SERVICE:
+      return exchange.walker.ownService.asked();
+    case step.FOREBAY_STEP_ANSWER_OWN_SERVICE:
+      await exchange.walker.ownService.answer();
+      return undefined;
     case step.FOREBAY_STEP_REPLY:
       await replied(exchange, answer);
       return undefined;
@@ -251,5 +261,6 @@ export async function walk(walker: Walker, request: Request, response: ServerRes
   } finally {
     answer.walk?.release();
     exchange.relay.release();
+    walker.ownService.release();
   }
 }

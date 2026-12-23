@@ -80,6 +80,18 @@ export interface SessionPlan {
   readonly unknown_fix?: string;
 }
 
+/** What C needs to send a request to the application's own service, its login among the headers. */
+export interface OwnServiceArgument {
+  readonly headers: readonly Pair[];
+  readonly placeholder_authorization: unknown;
+  readonly placeholder_key_headers: readonly string[];
+  readonly now: number;
+  readonly has_rest_until?: number;
+  readonly rest_until?: number;
+  readonly models: readonly string[];
+  readonly has_body: number;
+}
+
 export interface StepArgument {
   readonly providers: readonly string[];
   readonly walk?: Handle;
@@ -98,11 +110,12 @@ export interface StepArgument {
   readonly served_by?: string;
   /** Left out until a step asks for it. */
   readonly session?: SessionPlan;
+  readonly own_service: OwnServiceArgument;
 }
 
 export interface StepAnswer {
   readonly kind: number;
-  readonly provider?: string;
+  readonly provider?: string | null;
   readonly model?: string;
   readonly reply_kind: number;
   readonly status: number;
@@ -115,11 +128,14 @@ export interface StepAnswer {
   readonly walk?: Handle;
   readonly has_output?: number;
   readonly output?: bigint;
+  /** Until when the application's own service is limited for the model asked for, when `has_rest_until` is 1. */
+  readonly has_rest_until?: number;
+  readonly rest_until?: number;
 }
 
-/** The models that would answer a request for one, best first. */
+/** Who would answer a request for a model, best first; one whose model is null is the application's own service. */
 export interface ResolveAnswer {
-  readonly chain: readonly { readonly model: string; readonly name: string }[];
+  readonly chain: readonly { readonly model: string | null; readonly name: string | null }[];
 }
 
 export interface ArrivalAnswer {
@@ -248,18 +264,29 @@ export interface RouteAnswer {
   readonly key_headers?: readonly string[];
 }
 
+/** `shares_conversation` is 1, as a conversation here may also go to the application's own service. */
+export interface StreamEncodeArgument {
+  readonly encoder: Handle;
+  readonly events: readonly unknown[];
+  readonly shares_conversation: number;
+}
+
 export interface Anthropic {
   route_request(input: { argument: { method: string; path: string; has_body: number } }): Promise<RouteAnswer>;
-  decode_request(input: { argument: { bytes: Uint8Array; headers: readonly Pair[] } }): Promise<DecodedRequest>;
-  encode_response(input: { argument: { response: unknown } }): Promise<Body>;
+  decode_request(input: { argument: { bytes: Uint8Array; headers: readonly Pair[]; shares_conversation: number } }): Promise<DecodedRequest>;
+  encode_response(input: { argument: { response: unknown; shares_conversation: number } }): Promise<Body>;
   stream_encoder_open(input: Record<string, never>): Promise<Handle>;
-  stream_encode(input: { argument: { encoder: Handle; events: readonly unknown[] } }): Promise<Body>;
-  stream_encode_finish(input: { argument: { encoder: Handle; events: readonly unknown[] } }): Promise<Body>;
+  stream_encode(input: { argument: StreamEncodeArgument }): Promise<Body>;
+  stream_encode_finish(input: { argument: StreamEncodeArgument }): Promise<Body>;
   error_envelope(input: { argument: { reply_kind: number; message: string } }): Promise<Body>;
   model_listing(input: { argument: { models: readonly CatalogModel[] } }): Promise<Body>;
   model_lookup(input: { argument: { models: readonly CatalogModel[]; id: string } }): Promise<Body>;
   rate_limit_reply(input: { argument: RateLimitArgument }): Promise<Reply>;
   estimate_tokens(input: { argument: { bytes: Uint8Array } }): Promise<Body>;
+  reset_time(input: { argument: { headers: readonly Pair[]; now: number } }): Promise<{ has_reset_at: number; reset_at: number }>;
+  /** The body as the application's own service takes it, `bytes` only when `is_cut` is 1. */
+  own_service_body(input: { argument: { bytes: Uint8Array } }): Promise<{ is_cut: number; bytes: Uint8Array }>;
+  prompt_models(input: { argument: { bytes: Uint8Array } }): Promise<{ models: readonly string[] }>;
 }
 
 export interface ProviderHandleAnswer {
@@ -309,7 +336,7 @@ export interface Log {
  */
 export const ROUTING_ENUM_NAMES = {
   forebay_arrival_kind: ["FOREBAY_ARRIVAL_HEALTH", "FOREBAY_ARRIVAL_REFUSE"],
-  forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION"],
+  forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION", "FOREBAY_STEP_CALL_OWN_SERVICE", "FOREBAY_STEP_ANSWER_OWN_SERVICE"],
   forebay_operation: ["FOREBAY_OPERATION_MESSAGE", "FOREBAY_OPERATION_COUNT_TOKENS", "FOREBAY_OPERATION_OTHER_PROMPT", "FOREBAY_OPERATION_ANSWERED_HERE"],
   forebay_report_kind: ["FOREBAY_REPORT_RESPONSE", "FOREBAY_REPORT_STREAMED", "FOREBAY_REPORT_STREAM_FAILED", "FOREBAY_REPORT_THROWN", "FOREBAY_REPORT_FAILURE"],
   forebay_reply_kind: ["FOREBAY_REPLY_PROVIDER_FAILURE", "FOREBAY_REPLY_RATE_LIMITED"],

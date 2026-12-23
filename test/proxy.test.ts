@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { startHost, type RunningHost } from "@weivel/typescript/program";
 import { freePort } from "@weivel/typescript/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -1097,5 +1099,173 @@ describe("what the proxy sends upstream", () => {
 
     expect(hello.headers["x-upstream"]).toBe("fake");
     expect(read.headers["x-upstream"]).toBe("fake");
+  }, RUN_BOUND);
+});
+
+const OPUS = "claude-opus-4-5";
+const LOGIN = { authorization: "Bearer the-users-own", "user-agent": "claude-cli/2.1", "anthropic-beta": "a,b" };
+const OWN_LOGIN = { ownLogin: true };
+const ALPHA = { provider: "alpha", model: MODEL };
+
+/** Written as no encoder of ours would, so a body read and written again shows. */
+const OWN_BODY = `{ "model" : "${OPUS}",\n "max_tokens":16, "n":1.0e1, "messages" : [ {"role":"user","content":"h\\u0069"} ] }`;
+
+function chained(slots: Record<string, unknown[]>): Record<string, unknown> {
+  return { routing: { modelMap: slots } };
+}
+
+function limitedUntil(milliseconds: number): (response: ServerResponse) => void {
+  return (response) => {
+    response.writeHead(429, { "content-type": "application/json", "anthropic-ratelimit-unified-reset": String(milliseconds / 1000), "x-own": "yes" });
+    response.end('{"type":"error", "error":{"type":"rate_limit_error","message":"limited"}}');
+  };
+}
+
+function served(answer: Answer): string {
+  return answer.status === 200 ? JSON.parse(answer.body).content?.[0]?.text ?? "the upstream" : `${answer.status}`;
+}
+
+describe("a model set to the user's own login", () => {
+  async function ownFirst(settings = chained({ opus: [OWN_LOGIN, ALPHA] }), mode = "plain"): Promise<{ port: number; run: Running }> {
+    const port = await freePort();
+    return { port, run: await started([proxyInstall(port, settings), providerInstall("alpha", mode)]) };
+  }
+
+  it("goes out as Claude Code sent it, and its answer comes back as the service gave it", async () => {
+    const { port, run } = await ownFirst();
+    const packed = gzipSync("event: ping\ndata: {}\n\n");
+    upstream.answersWith((response) => {
+      response.writeHead(200, { "content-type": "text/event-stream", "content-encoding": "gzip", "request-id": "r1" });
+      response.end(packed);
+    });
+
+    const answer = await sent(port, { path: "/v1/messages?beta=true", headers: LOGIN, body: OWN_BODY });
+
+    expect(answer).toMatchObject({ status: 200, headers: { "content-encoding": "gzip", "request-id": "r1" }, body: packed.toString("utf8") });
+    expect(upstream.received).toHaveLength(1);
+    expect(upstream.received[0]).toMatchObject({ url: "/v1/messages?beta=true", headers: LOGIN, body: OWN_BODY });
+    await run.host.stop();
+    expect(loggedIn(run.home) + JSON.stringify(run.logged)).not.toContain("the-users-own");
+  }, RUN_BOUND);
+
+  it("is reached by no model the user set elsewhere, and by an unset one only when it comes first", async () => {
+    const { port } = await ownFirst(chained({ opus: [ALPHA, OWN_LOGIN], sonnet: [OWN_LOGIN] }));
+    for (const model of [OPUS, MODEL.replace("sonnet", "haiku"), "unknown-model"]) {
+      expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(model) })), model).toBe("served by alpha");
+    }
+    expect(upstream.received).toEqual([]);
+    expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking("claude-sonnet-5-5") }))).toBe("the upstream");
+  }, RUN_BOUND);
+
+  it("falls to the next target while it is limited, and is asked again after its reset", async () => {
+    const { port } = await ownFirst();
+    const reset = Math.ceil(Date.now() / 1000 + 3) * 1000;
+    const ask = async (): Promise<string> => served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }));
+    upstream.answersWith(limitedUntil(reset));
+
+    expect(await ask()).toBe("served by alpha");
+    upstream.answersWith(undefined);
+    expect(await ask()).toBe("served by alpha");
+    expect(upstream.received).toHaveLength(1);
+    await waited(reset - Date.now() + 50);
+    expect(await ask()).toBe("the upstream");
+  }, RUN_BOUND);
+
+  it("hands on the service's own words when nobody comes after it", async () => {
+    const { port } = await ownFirst(chained({ opus: [OWN_LOGIN] }));
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
+    for (let round = 0; round < 2; round++) {
+      const answer = await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+      expect(answer).toMatchObject({ status: 429, headers: { "x-own": "yes" }, body: '{"type":"error", "error":{"type":"rate_limit_error","message":"limited"}}' });
+    }
+    expect(upstream.received).toHaveLength(2);
+  }, RUN_BOUND);
+
+  it("answers after a provider that is limited", async () => {
+    const { port } = await ownFirst(chained({ opus: [ALPHA, OWN_LOGIN] }), "rate-limited");
+    expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }))).toBe("the upstream");
+    expect(upstream.received[0]!.body).toBe(OWN_BODY);
+  }, RUN_BOUND);
+
+  it("falls over at a refused login and an unreachable service, and hands on a fault of the request", async () => {
+    const { port } = await ownFirst();
+    const ask = async (): Promise<string> => served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }));
+    const answering = (status: number) => (response: ServerResponse) => void response.writeHead(status).end("{}");
+    upstream.answersWith(answering(401));
+    expect(await ask()).toBe("served by alpha");
+    upstream.answersWith(answering(400));
+    expect(await ask()).toBe("400");
+    upstream.answersWith((response) => response.destroy());
+    expect(await ask()).toBe("served by alpha");
+  }, RUN_BOUND);
+
+  it("waits for no more of a failed answer than its headers, and lets go of it", async () => {
+    const { port } = await ownFirst();
+    let isClosed = false;
+    upstream.answersWith((response) => {
+      response.on("close", () => (isClosed = true));
+      response.writeHead(529);
+      response.write("{");
+    });
+    expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }))).toBe("served by alpha");
+    await expect.poll(() => isClosed, { timeout: 5_000 }).toBe(true);
+  }, RUN_BOUND);
+
+  it("hands on the first byte before there is a second", async () => {
+    const { port } = await ownFirst();
+    let isClosed = false;
+    upstream.answersWith((response) => {
+      response.on("close", () => (isClosed = true));
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("event: ping\n");
+    });
+    await abandonedAfterFirstBytes(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    await expect.poll(() => isClosed, { timeout: 5_000 }).toBe(true);
+  }, RUN_BOUND);
+
+  it("ends its request when Claude Code goes away before it answered", async () => {
+    const { port } = await ownFirst();
+    let isClosed = false;
+    upstream.answersWith((response) => response.on("close", () => (isClosed = true)));
+    const asked = pending(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    await expect.poll(() => upstream.received.length, { timeout: 5_000 }).toBe(1);
+    await asked.abandon();
+    await expect.poll(() => isClosed, { timeout: 5_000 }).toBe(true);
+  }, RUN_BOUND);
+
+  it("is sent the conversation without the thinking a provider left in it", async () => {
+    const { port } = await ownFirst();
+    const said = '{"type":"text","text":"so"}';
+    const body = (blocks: string): string => `{"model":"${OPUS}", "messages":[{"role":"assistant","content":[${blocks}]},{"role":"user","content":"hi"}]}`;
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: body(`{"type":"thinking","thinking":"x","signature":"forebay:s"},${said}`) });
+    expect(upstream.received[0]).toMatchObject({ body: body(said), headers: { "content-length": String(body(said).length) } });
+  }, RUN_BOUND);
+
+  it("goes the same way with its counts, its batches and its lookups", async () => {
+    const { port } = await ownFirst();
+    const batch = (...models: string[]): string => JSON.stringify({ requests: models.map((model) => ({ custom_id: model, params: { model } })) });
+    const ways = [
+      { path: "/v1/messages/count_tokens", body: OWN_BODY },
+      { path: "/v1/messages/batches", body: batch(OPUS, "claude-opus-4-1") },
+      { method: "GET", path: "/v1/messages/batches/b1" },
+      { path: "/v1/messages/batches/b1/cancel" },
+      { method: "GET", path: `/v1/models/${OPUS}` },
+    ];
+    for (const way of ways) expect((await sent(port, { ...way, headers: LOGIN })).headers["x-upstream"], way.path).toBe("fake");
+    expect(upstream.received.map(({ url }) => url)).toEqual(ways.map(({ path }) => path));
+    const mixed = await sent(port, { path: "/v1/messages/batches", headers: LOGIN, body: batch(OPUS, "gpt-5") });
+    expect(mixed.status).toBe(400);
+    expect(mixed.body).toContain("gpt-5 is not mapped to it");
+    expect(upstream.received).toHaveLength(ways.length);
+  }, RUN_BOUND);
+
+  it("is refused in one sentence without a login, and nothing goes out", async () => {
+    const { port } = await ownFirst(chained({ opus: [OWN_LOGIN] }));
+    const placeholder = { authorization: "Bearer sk-ant-loader-proxy" };
+    for (const headers of [{}, placeholder]) {
+      expectRefused(await sent(port, { path: "/v1/messages", headers, body: OWN_BODY }), "sign in to the application itself and start it again");
+      expect((await sent(port, { method: "GET", path: `/v1/models/${OPUS}`, headers })).status).toBe(404);
+    }
+    expect(upstream.received).toEqual([]);
   }, RUN_BOUND);
 });

@@ -1,6 +1,6 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { Anthropic, LogLine, Pair, Routing, RoutingEnums } from "./services.js";
+import type { Anthropic, FailureAnswer, LogLine, Pair, Routing, RoutingEnums } from "./services.js";
 import { headersOf, pairsOf, writeBody } from "./wire.js";
 
 export interface PassThrough {
@@ -13,9 +13,9 @@ export interface PassThrough {
   readonly writeLog: (lines: readonly LogLine[]) => void;
 }
 
-type Sent = { readonly incoming: IncomingMessage } | { readonly error: Error };
+export type Sent = { readonly incoming: IncomingMessage } | { readonly error: Error };
 
-function sent(target: string, method: string, headers: readonly Pair[], body: Buffer, signal: AbortSignal): Promise<Sent> {
+function sentTo(target: string, method: string, headers: readonly Pair[], body: Uint8Array, signal: AbortSignal): Promise<Sent> {
   const url = new URL(target);
   const send = url.protocol === "https:" ? httpsRequest : httpRequest;
   return new Promise((resolve) => {
@@ -25,15 +25,8 @@ function sent(target: string, method: string, headers: readonly Pair[], body: Bu
   });
 }
 
-async function unreachable(through: PassThrough, response: ServerResponse, error: Error): Promise<void> {
-  const failure = await through.routing.failure({ argument: { reason: through.enums.forebay_failure_reason.FOREBAY_UPSTREAM_UNREACHABLE, upstream: through.upstream, detail: error.message } });
-  through.writeLog(failure.log);
-  const body = await through.anthropic.error_envelope({ argument: { reply_kind: failure.reply_kind, message: failure.message } });
-  writeBody(response, failure.status, body.headers, body.bytes);
-}
-
-/** Sends the request upstream undecoded, to the target and with the headers C answers, and its answer back as it came. */
-export async function passThrough(through: PassThrough, request: IncomingMessage, body: Buffer, response: ServerResponse, signal: AbortSignal): Promise<void> {
+/** Sends the request upstream with `body`, to the target and with the headers C answers, answering once its reply begins. */
+export async function sent(through: PassThrough, request: IncomingMessage, body: Uint8Array, signal: AbortSignal): Promise<Sent> {
   const argument = {
     upstream: through.upstream,
     url: request.url!,
@@ -43,13 +36,15 @@ export async function passThrough(through: PassThrough, request: IncomingMessage
     placeholder_key_headers: through.keyHeaders,
   };
   const routed = await through.routing.pass_through({ argument });
-  const answered = await sent(routed.target, request.method!, routed.headers, body, signal);
-  if (signal.aborted) return;
-  if ("error" in answered) {
-    await unreachable(through, response, answered.error);
-    return;
-  }
-  const upstream = answered.incoming;
+  return sentTo(routed.target, request.method!, routed.headers, body, signal);
+}
+
+export function unreachable(through: PassThrough, error: Error): Promise<FailureAnswer> {
+  return through.routing.failure({ argument: { reason: through.enums.forebay_failure_reason.FOREBAY_UPSTREAM_UNREACHABLE, upstream: through.upstream, detail: error.message } });
+}
+
+/** Hands the client the upstream's reply as it comes, whole or as far as it got. */
+export async function handedOn(through: PassThrough, upstream: IncomingMessage, response: ServerResponse): Promise<void> {
   const replied = await through.routing.reply_headers({ argument: { headers: pairsOf(upstream.headers), rewritten: 0 } });
   response.writeHead(upstream.statusCode!, headersOf(replied.headers));
   await new Promise<void>((resolve) => {
@@ -64,4 +59,18 @@ export async function passThrough(through: PassThrough, request: IncomingMessage
       resolve();
     });
   });
+}
+
+/** Sends the request upstream undecoded, and its answer back as it came. */
+export async function passThrough(through: PassThrough, request: IncomingMessage, body: Buffer, response: ServerResponse, signal: AbortSignal): Promise<void> {
+  const answered = await sent(through, request, body, signal);
+  if (signal.aborted) return;
+  if ("incoming" in answered) {
+    await handedOn(through, answered.incoming, response);
+    return;
+  }
+  const failure = await unreachable(through, answered.error);
+  through.writeLog(failure.log);
+  const reply = await through.anthropic.error_envelope({ argument: { reply_kind: failure.reply_kind, message: failure.message } });
+  writeBody(response, failure.status, reply.headers, reply.bytes);
 }

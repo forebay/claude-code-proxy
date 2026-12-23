@@ -36,9 +36,9 @@ export class Relay {
         if (next === undefined) return undefined;
         pending = undefined;
         if (next.kind === this.#enums.provider.forebay_provider_next_kind.FOREBAY_PROVIDER_NEXT_EVENT) {
-          await this.#written((encoder) => this.#anthropic.stream_encode({ argument: { encoder, events: [next.event] } }));
+          await this.#written((encoder) => this.#anthropic.stream_encode({ argument: { encoder, events: [next.event], shares_conversation: 1 } }));
         } else if (next.kind === this.#enums.provider.forebay_provider_next_kind.FOREBAY_PROVIDER_NEXT_END) {
-          await this.#written((encoder) => this.#anthropic.stream_encode_finish({ argument: { encoder, events: [] } }));
+          await this.#written((encoder) => this.#anthropic.stream_encode_finish({ argument: { encoder, events: [], shares_conversation: 1 } }));
           this.#response.end();
           return { kind: this.#enums.routing.forebay_report_kind.FOREBAY_REPORT_STREAMED };
         } else {
@@ -57,7 +57,7 @@ export class Relay {
   async endWithError(errorType: string | undefined, message: string | undefined): Promise<void> {
     const event = { kind: this.#enums.anthropic.forebay_ir_event_kind.FOREBAY_IR_EVENT_ERROR, error_type: errorType ?? null, message: message ?? null };
     try {
-      await this.#written((encoder) => this.#anthropic.stream_encode({ argument: { encoder, events: [event] } }));
+      await this.#written((encoder) => this.#anthropic.stream_encode({ argument: { encoder, events: [event], shares_conversation: 1 } }));
     } finally {
       this.#response.end();
     }
