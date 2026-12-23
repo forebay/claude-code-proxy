@@ -86,9 +86,9 @@ export class OwnService {
     return this.#memory.tellsRefusal(this.#login, this.#window);
   }
 
-  /** tellsRefusal for the key that `target`, a provider's model, needs. */
-  tellsKeyRefusal(target: string): boolean {
-    return this.#memory.tellsKeyRefusal(target, this.#window);
+  /** tellsRefusal for a key, known by what it is for: a provider's model and account. */
+  tellsKeyRefusal(key: string): boolean {
+    return this.#memory.tellsKeyRefusal(key, this.#window);
   }
 
   /** tellsRefusal for a window that was opened without the login. */
@@ -96,8 +96,8 @@ export class OwnService {
     return this.#memory.tellsMissingLogin(this.#window);
   }
 
-  keyTaken(target: string): void {
-    this.#memory.keyTaken(target);
+  keyTaken(key: string): void {
+    this.#memory.keyTaken(key);
   }
 
   /**

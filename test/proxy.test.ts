@@ -131,6 +131,8 @@ interface CallProbe {
   readonly handledTokens: readonly bigint[];
   readonly cancelledTokens: readonly bigint[];
   readonly handledMaxTokens: readonly (bigint | number | null)[];
+  readonly handledAccounts: readonly (string | null)[];
+  readonly listedFor: readonly string[];
 }
 
 interface Change {
@@ -1453,6 +1455,110 @@ describe("a provider that cannot serve its model", () => {
     expect(listedIds((await sent(port, { method: "GET", path: "/v1/models" })).body)).toEqual(["claude-sonnet-5"]);
     probe(run).offer([]);
     expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(410);
+  }, RUN_BOUND);
+});
+
+describe("a provider with several accounts", () => {
+  const accountsOf = (run: Running, id = "alpha"): CallProbe => run.host.service<CallProbe>(id, `${id}:probe`)!;
+
+  async function withAccounts(accounts: string, mode = "plain"): Promise<{ port: number; run: Running }> {
+    const port = await freePort();
+    return { port, run: await started([proxyInstall(port, chainOfBoth()), providerInstall("alpha", mode, { accounts }), providerInstall("beta", "plain")]) };
+  }
+
+  it.each(["rate-limited", "402", "403"])("has the next one answer the same request when one answers %s, and the client hears nothing of it", async (mode) => {
+    const { port, run } = await withAccounts(`one=${mode},two=${mode},three=stream`);
+
+    const answer = await sent(port, { path: "/v1/messages", headers: WINDOW, body: STREAMED_MESSAGES });
+
+    expect(answer.status, answer.body).toBe(200);
+    expect(answer.body.match(/streamed by [^"]*/g)).toEqual(["streamed by alpha on three"]);
+    expect(answer.body).not.toContain("forebay:");
+    expect(accountsOf(run).handledAccounts).toEqual([null, "two", "three"]);
+    expect(accountsOf(run).listedFor).toEqual([MODEL]);
+    expect(accountsOf(run, "beta").handledTokens).toEqual([]);
+    await run.host.stop();
+    expect(loggedIn(run.home)).toContain(`alpha served ${MODEL} on its account three`);
+  }, RUN_BOUND);
+
+  it("tells every window once whose key is refused although another account answers, and the log which one answers each request", async () => {
+    const { port, run } = await withAccounts("one=401,two=stream");
+    const ask = async (window: string): Promise<string> => (await sent(port, { path: "/v1/messages", headers: { ...WINDOW, "x-claude-code-session-id": window }, body: JSON.stringify({ ...JSON.parse(TALK), model: MODEL }) })).body;
+    const line = `forebay: The key for ${MODEL} (account one) was refused, so another one answers until you change it.`;
+    const answers = [await ask("one"), await ask("one"), await ask("two"), await ask("two")];
+    expect(answers.map((body) => [body.includes(line), body.includes("streamed by alpha on two")])).toEqual([[true, true], [false, true], [true, true], [false, true]]);
+    await run.host.stop();
+    expect(loggedIn(run.home).split(`alpha served ${MODEL} on its account two`)).toHaveLength(5);
+  }, RUN_BOUND);
+
+  it("waits out a limit of a second on the same account before another one is asked", async () => {
+    const { port, run } = await withAccounts("one=briefly-limited,two=plain");
+    const began = performance.now();
+    const answer = await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
+    expect(answer.body).toContain("streamed by alpha on one");
+    expect(performance.now() - began).toBeGreaterThan(990);
+    expect(accountsOf(run).handledAccounts).toEqual([null, "one"]);
+  }, RUN_BOUND);
+
+  it("asks no provider the user takes out while its limit is waited out", async () => {
+    const port = await freePort();
+    const beta = { provider: "beta", model: "beta-large" };
+    const run = await started([proxyInstall(port, chained({ sonnet: [ALPHA] })), providerInstall("alpha", "plain", { accounts: "one=briefly-limited,two=plain" }), providerInstall("beta", "plain", { model: beta.model })]);
+    const running = sent(port, { path: "/v1/messages", body: asking("sonnet") });
+    await expect.poll(() => accountsOf(run).handledAccounts, { timeout: 10_000 }).toEqual([null]);
+    storeByHand(run.home, { sonnet: [beta] });
+    expect(served(await running)).toBe("served by beta");
+    expect(accountsOf(run).handledAccounts).toEqual([null]);
+  }, RUN_BOUND);
+
+  it("sends nothing more once the client went away while a limit was waited out", async () => {
+    const { port, run } = await withAccounts("one=briefly-limited,two=plain");
+    const request = pending(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
+    await expect.poll(() => accountsOf(run).handledAccounts, { timeout: 10_000 }).toEqual([null]);
+    await request.abandon();
+    await waited(1_500);
+    expect(accountsOf(run).handledAccounts).toEqual([null]);
+  }, RUN_BOUND);
+
+  it("leaves the request to the next provider only once each of them was asked", async () => {
+    const { port, run } = await withAccounts("one=rate-limited,two=401");
+    expect(served(await sent(port, { path: "/v1/messages", body: MESSAGES }))).toBe("served by beta");
+    expect(accountsOf(run).handledAccounts).toEqual([null, "two"]);
+  }, RUN_BOUND);
+
+  it("answers the limit when they all have one and nobody else is left", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain", { accounts: "one=rate-limited,two=rate-limited" })]);
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(429);
+    expect(accountsOf(run).handledAccounts).toEqual([null, "two"]);
+  }, RUN_BOUND);
+
+  it("hands on what the last one said when its accounts have no other", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain", { accounts: "one=402" })]);
+    expect(await sent(port, { path: "/v1/messages", body: MESSAGES })).toMatchObject({ status: 402, body: '{"failed":"alpha on one"}' });
+  }, RUN_BOUND);
+
+  it("sends nothing again once one began to answer", async () => {
+    const { port, run } = await withAccounts("one=stream-fails,two=stream");
+    const answer = await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
+    expect(answer.body).toContain("partial");
+    expect(answer.body).toContain("event: error");
+    expect(answer.body).not.toContain("streamed by");
+    expect(accountsOf(run).handledAccounts).toEqual([null]);
+  }, RUN_BOUND);
+
+  it("goes on to the next provider when it cannot tell its accounts", async () => {
+    const { port, run } = await withAccounts("one=rate-limited,two=plain", "accounts-unreadable");
+    expect(served(await sent(port, { path: "/v1/messages", body: MESSAGES }))).toBe("served by beta");
+    expect(accountsOf(run).handledAccounts).toEqual([null]);
+  }, RUN_BOUND);
+
+  it("moves two windows on alike when both meet the limit at once", async () => {
+    const { port, run } = await withAccounts("one=rate-limited,two=plain");
+    const answers = await Promise.all([1, 2, 3, 4].map(() => sent(port, { path: "/v1/messages", body: MESSAGES })));
+    expect(answers.map(served)).toEqual(Array.from({ length: 4 }, () => "served by alpha on two"));
+    expect(accountsOf(run).handledAccounts.filter((account) => account === "two")).toHaveLength(4);
   }, RUN_BOUND);
 });
 
