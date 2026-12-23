@@ -74,21 +74,27 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
 }
 
 /**
- * What the user is told of a refused login, once and only in a conversation, which hands tools.
- * @implNote Nothing else on the screen tells of it, and a request without tools may be one whose answer Claude Code reads itself.
+ * Whether Claude Code renews its login when this request is refused.
+ * @implNote It does for what it streams, and not for the probe of the limits a window sends first, which it does not.
  */
-function refusalToTell({ walker, request }: Exchange, { notices }: StepAnswer): string | undefined {
+function mayRenew({ ir }: Request): boolean {
+  return ir?.stream === 1;
+}
+
+/**
+ * What the user is told of a refused login, once and only in a window, where nothing else tells of it: a program that
+ * reads the answer has the log alone.
+ */
+function refusalToTell({ walker }: Exchange, { notices }: StepAnswer): string | undefined {
   const refusal = notices.find(({ kind }) => kind === walker.enums.routing.forebay_notice_kind.FOREBAY_NOTICE_LOGIN_REFUSED);
-  const tools = request.ir?.tools;
-  if (refusal === undefined || !Array.isArray(tools) || tools.length === 0) return undefined;
-  return walker.ownService.tellsRefusal() ? `${refusal.text}\n\n` : undefined;
+  return refusal !== undefined && walker.ownService.tellsRefusal() ? `${refusal.text}\n\n` : undefined;
 }
 
 async function stepped(exchange: Exchange, walk?: Handle, report?: Report): Promise<StepAnswer> {
   const answer = await exchange.walker.routing.step({ argument: argumentOf(exchange, walk, report) });
   exchange.walker.writeLog(answer.log);
   if (answer.has_rest_until === 1) exchange.walker.ownService.rested(exchange.request.model, answer.rest_until!);
-  if (answer.is_login_refused === 1) exchange.walker.ownService.refused();
+  if (answer.is_login_refused === 1 && mayRenew(exchange.request)) exchange.walker.ownService.refused();
   exchange.told ??= refusalToTell(exchange, answer);
   return answer;
 }

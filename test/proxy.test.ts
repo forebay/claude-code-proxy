@@ -1178,14 +1178,26 @@ describe("a model set to the user's own login", () => {
   it("hands Claude Code the first refusal of a login to renew it, then falls over and tells the user once", async () => {
     const { port } = await ownFirst(undefined, "stream");
     const talk = JSON.stringify({ model: OPUS, max_tokens: 16, stream: true, tools: [{ name: "Read", input_schema: { type: "object" } }], messages: [{ role: "user", content: "hi" }] });
-    const ask = (authorization: string, body = talk): Promise<Answer> => sent(port, { path: "/v1/messages", headers: { ...LOGIN, authorization }, body });
-    const said = "Your own login was refused, so another model answers until you sign in again: type /login.";
+    const window = { ...LOGIN, "user-agent": "claude-cli/2.1.355 (external, cli)" };
+    const ask = (authorization: string, body = talk, headers: Record<string, string> = {}): Promise<Answer> => sent(port, { path: "/v1/messages", headers: { ...window, ...headers, authorization }, body });
+    const said = "forebay: Your own login was refused, so another model answers until you sign in again: type /login.";
     upstream.answersWith((response) => void response.writeHead(401, { "x-own": "yes" }).end("{}"));
 
+    expect((await ask("Bearer ended", JSON.stringify({ model: OPUS, max_tokens: 1, messages: [{ role: "user", content: "quota" }] }))).status).toBe(401);
     expect(await ask("Bearer ended")).toMatchObject({ status: 401, headers: { "x-own": "yes" } });
-    const helper = await ask("Bearer ended", OWN_BODY.replace('"max_tokens"', '"stream":true, "max_tokens"'));
-    expect(helper.status).toBe(200);
-    expect(helper.body).not.toContain(said);
+    const unread = [
+      await ask("Bearer ended", JSON.stringify({ ...JSON.parse(talk), tools: [] })),
+      await ask("Bearer ended", JSON.stringify({ ...JSON.parse(talk), output_config: { format: { type: "json_schema", schema: {} } } })),
+      await ask("Bearer ended", talk, { "user-agent": "claude-cli/2.1.355 (external, sdk-cli)" }),
+      await ask("Bearer ended", talk, { "user-agent": "claude-cli/2.1.355 (external, sdk-ts, agent-sdk/0.2.1)" }),
+      await ask("Bearer ended", talk, { "x-claude-code-agent-id": "a1" }),
+      await ask("Bearer ended", talk, { "x-claude-code-compaction": "auto" }),
+    ];
+    for (const answer of unread) {
+      expect(answer.status).toBe(200);
+      expect(answer.body).toContain("streamed by alpha");
+      expect(answer.body).not.toContain(said);
+    }
     const first = await ask("Bearer ended");
     expect(first.body).toContain(said);
     expect(first.body).toContain("streamed by alpha");

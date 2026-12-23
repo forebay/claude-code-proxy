@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OwnMemory } from "./own-memory.js";
 import { handedOn, sent, unreachable, type PassThrough } from "./pass-through.js";
 import type { OwnServiceArgument, Pair, Report } from "./services.js";
+import { isReadInWindow } from "./user-window.js";
 import { pairsOf } from "./wire.js";
 
 const FIRST_FAILED_STATUS = 400;
@@ -67,9 +68,9 @@ export class OwnService {
     this.#memory.refuse(this.#login);
   }
 
-  /** Whether the user is still to be told that this login is refused, which a request tells once. */
+  /** Whether this request's answer is where the user is told that the login is refused, which one answer does. */
   tellsRefusal(): boolean {
-    return this.#memory.tellsRefusal();
+    return isReadInWindow(this.#request.incoming.headers, this.#request.body) && this.#memory.tellsRefusal();
   }
 
   /**

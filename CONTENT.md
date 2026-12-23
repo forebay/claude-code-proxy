@@ -114,8 +114,11 @@ came and the answer comes back as it came, compressed ones and streams included;
 - The next target answers when the service answers 402, 403, 429, 502, 503, 504 or 529 or cannot be reached, always before a byte went
   to Claude Code. With none left Claude Code gets the service's own answer. An error inside a stream that began with a 200
   goes through as it came, since seeing it would need the body read.
-- **A 401 is Claude Code's first**, which renews its login and asks again. Refused again, or within a minute of a refusal, the
-  next target answers, and the first answer of a conversation then begins with a line that says to sign in again. The login is
+- **A 401 is Claude Code's first**, which renews its login and asks again. It does so for what it streams, so only that counts,
+  and not the probe of its limits a window begins with. Refused again, or within a minute of a refusal, the
+  next target answers, and the first answer in a window then begins with a line that says to sign in again. Only a window gets
+  it, which Claude Code tells by its user agent (`src/user-window.ts`); `claude -p`, the SDK, a subagent, a summary and a structured answer have
+  the log alone. The line is cut out of the conversation before any model reads it. The login is
   asked at every request all the same, so a new one takes over by itself.
 - After a 429 to a message the login is passed over for that model until the reset the answer named, while another target
   runs. `src/own-memory.ts` keeps the time in memory, for the login too: it is told from another by a digest under a key
