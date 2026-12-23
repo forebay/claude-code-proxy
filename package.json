@@ -1,6 +1,6 @@
 {
   "name": "claude-code-proxy",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Stands between Claude Code and the AI providers, and sends each request to the provider that serves the model.",
   "main": "dist/plugin.js",
   "type": "module",
