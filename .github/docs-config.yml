@@ -1,5 +1,7 @@
 kind: generic
-description: The Claude Code proxy, a weivel plugin that asks forebay-library for every decision
-badges:
-  - npm-version
-  - npm-downloads
+description: "Stands between Claude Code and the AI providers, and sends each request to the provider that serves the model."
+sections:
+  - title
+  - description
+  - content
+  - license-badge
