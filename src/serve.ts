@@ -20,6 +20,7 @@ export interface Proxy {
   readonly servedBy: Map<string, string>;
   readonly ownMemory: OwnMemory;
   readonly sessionPlan: () => Promise<SessionPlan>;
+  readonly switchedOff: () => Promise<ReadonlySet<string>>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
 }
 
@@ -127,7 +128,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
-  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
+  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, switchedOff: proxy.switchedOff, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
   await walk(walker, request, response, signal);
 }
 

@@ -24,7 +24,8 @@ export class OwnMemory {
   readonly #key = randomBytes(32);
   readonly #rests = new Map<string, number>();
   readonly #refused = new Map<string, Refused>();
-  readonly #told = new Set<string>();
+  /** The windows each refused login was told of in. */
+  readonly #told = new Map<string, Set<string | undefined>>();
 
   /** What the login in `credentials` is told apart by. */
   loginOf(credentials: readonly Pair[]): string {
@@ -65,10 +66,11 @@ export class OwnMemory {
     }
   }
 
-  /** Whether the login's refusal is to be told now, which it is once. */
-  tellsRefusal(login: string): boolean {
-    const tells = !this.#told.has(login);
-    this.#told.add(login);
+  /** Whether the login's refusal is to be told in this window now, which it is once in each. */
+  tellsRefusal(login: string, window: string | undefined): boolean {
+    const windows = this.#told.get(login) ?? new Set();
+    const tells = !windows.has(window);
+    this.#told.set(login, windows.add(window));
     return tells;
   }
 

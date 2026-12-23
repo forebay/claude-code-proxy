@@ -65,8 +65,7 @@ capability by id through its context, and reads its settings and writes its log 
   an open round; any other request reads the catalog as it stands and waits only when a step answers refresh models.
   An answer refused on its way into C, or by it, counts as failed, so the provider is asked again after the usual pause.
   It reports a provider that joins or leaves at once, so one that comes and goes between two requests counts too.
-- `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`, and the settings file C names to the
-  user from its `settings_file`.
+- `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`.
 - `src/zone.ts`: the machine's zone offset and short name at an instant, from `Intl`, which C names a reset in.
 
 ## What reaches the upstream
@@ -82,6 +81,7 @@ is refused, over what runtime's `session` tells of every enabled `forebay.provid
 | ran in this session and left | 503 "is not running", naming it | the same |
 | was to run and is starting, late, paused or not reached yet | 503 "is not there yet", naming it and the reason the window was told | the same |
 | was to run and was given up, could not start or was left out | 503 "is not running", naming it and the reason | the same |
+| runs, but the user switched it off | 503 "is switched off", naming it and how to go on | the same, or the next target |
 | was enabled after the session began | the upstream | 503 naming it and what to do |
 | was never to run in this session | the upstream | 503 "is not running", naming it |
 | cannot be told, as the session's records cannot be read | 503 saying so | the same |
@@ -96,8 +96,13 @@ Claude Code repeats a 503 for over a minute without showing it, so each carries 
 answered yet" and "is not there yet", which another try may end. Those two close the connection, since a provider that
 is late joins only while nobody is connected to the proxy.
 
-A session keeps the providers it began with until its last window closes. One disabled meanwhile is a 503 that names it, so
-no prompt and no earlier turn goes to Anthropic for it; one enabled since takes no conversation away from Anthropic in the
+A session keeps the providers it began with until its last window closes. **One switched off meanwhile gets no
+prompt from that moment**, from any window. A model only it serves is a 503 that names it, so no prompt and no earlier turn
+goes to Anthropic for it. Before each request, and again right before a provider is called, the proxy asks runtime's
+`session` which are off, which reads the loader's settings files and nothing else. An answer that is running ends as it is,
+and one switched on again serves the next request. Settings that cannot be read, as while an editor writes them, leave every
+provider as it was, and the log says so once. A provider counts as the plugin whose id it gives as its name. One enabled
+since takes no conversation away from Anthropic in the
 middle of it, and joins the next session. The reason a provider is missing can hold paths and a plugin's own words, so it goes
 to Claude Code's screen and the log alone, never upstream.
 
@@ -118,7 +123,7 @@ came and the answer comes back as it came, compressed ones and streams included;
   and not the probe of its limits a window begins with. Refused again, or within a minute of another login's refusal in
   the same window, as a renewed one that is refused too, the next target answers, and the first answer that comes in a window
   then begins with a line that says to sign in again. Refusals are kept per login, so windows with different logins do not
-  mix, and a window is told by the session Claude Code names in `x-claude-code-session-id`. Only a window gets the
+  mix, the line comes once in every window the refused login is used in, and a window is told by the session Claude Code names in `x-claude-code-session-id`. Only a window gets the
   line, which Claude Code tells by its user agent (`src/user-window.ts`); `claude -p`, the SDK, a subagent, a summary and a
   structured answer have the log alone. The line is cut out of the conversation before any model reads it. The login is
   asked at every request all the same, so a new one takes over by itself.

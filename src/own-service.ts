@@ -76,7 +76,7 @@ export class OwnService {
 
   /** Whether the answer that begins now is where the user is told that the login is refused, which one answer does. */
   tellsRefusal(): boolean {
-    return this.#memory.tellsRefusal(this.#login);
+    return this.#memory.tellsRefusal(this.#login, this.#window);
   }
 
   /**

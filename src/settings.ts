@@ -6,7 +6,6 @@ export interface ProxySettings {
   readonly placeholderAuthorization: unknown;
   readonly profile: RoutingProfile;
   readonly interfaceCommand: unknown;
-  readonly settingsFile: unknown;
   /** The settings record `model_map` reads the stored map from, `routing` as the config holds it. */
   readonly record: { readonly routing: unknown };
 }
@@ -35,12 +34,6 @@ function profileOf(routing: unknown): RoutingProfile {
   };
 }
 
-/** The file the config writes, which C names to the user; undefined when the config keeps its settings in none. */
-async function settingsFileOf(config: Config): Promise<unknown> {
-  const answer = await config.settings_file({});
-  return typeof answer === "symbol" ? undefined : answer.path;
-}
-
 export async function readSettings(config: Config): Promise<ProxySettings> {
   const routing = await settingOf(config, "routing");
   return {
@@ -49,7 +42,6 @@ export async function readSettings(config: Config): Promise<ProxySettings> {
     placeholderAuthorization: await settingOf(config, "proxy.placeholderAuthorization"),
     profile: profileOf(routing),
     interfaceCommand: member(routing, "interfaceCommand"),
-    settingsFile: await settingsFileOf(config),
     record: { routing },
   };
 }
