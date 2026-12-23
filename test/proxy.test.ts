@@ -1,10 +1,12 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { ServerResponse } from "node:http";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { startHost, type RunningHost } from "@weivel/typescript/program";
 import { freePort } from "@weivel/typescript/testing";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { abandonedAfterFirstBytes, pending, sent, type Answer } from "./fixtures/client.js";
 import { bundled, homeWith, HOST_ID, LANGUAGE, REPOSITORY, type Home, type Install } from "./fixtures/home.js";
 import { fakeUpstream, type Upstream } from "./fixtures/upstream.js";
@@ -74,8 +76,8 @@ function end(run: Running, provider: string): void {
 function expectRefused(answer: Answer, why: string): void {
   expect(answer.status, answer.body).toBe(503);
   expect(JSON.parse(answer.body)).toMatchObject({ type: "error", error: { type: "api_error", message: expect.stringContaining(why) } });
-  expect(answer.body).toContain("restart");
-  expect(answer.headers["x-should-retry"], answer.body).toBe(answer.body.includes("has not answered yet") ? undefined : "false");
+  expect(answer.body).toMatch(/start again|try again/);
+  expect(answer.headers["x-should-retry"], answer.body).toBe(/has not answered yet|not there yet/.test(answer.body) ? undefined : "false");
 }
 
 /** Asks for each model in turn, expecting every one refused for `why`. */
@@ -175,6 +177,79 @@ function providerInstall(id: string, mode: string, settings: Record<string, unkn
   return { manifest, bundle: providerBundle, settings: { mode, name: id, model: MODEL, ...settings } };
 }
 
+/** A provider of a layer in another language, which this run of the typescript layer alone never reaches. */
+function farProviderInstall(): Install {
+  const install = providerInstall("far", "plain");
+  return { ...install, manifest: { ...install.manifest, language: "c" } };
+}
+
+/** Writes what a window's launch notes of the session: where the c layer listens and what became of it. */
+function noteLayer(home: Home, repair: Record<string, unknown>): void {
+  const wire = join(dirname(home.processes), "wire");
+  mkdirSync(wire, { recursive: true });
+  writeFileSync(join(wire, `${HOST_ID}.json`), JSON.stringify({ secret: "0".repeat(64), endpoints: { c: join(home.base, "c.sock") }, repairs: { c: repair } }));
+}
+
+/** Lays the session out as a launch does: the proxy holds the front door, and `repair` is noted of the c layer beside it. */
+function formedWith(home: Home, repair: Record<string, unknown>): void {
+  noteLayer(home, repair);
+  const bundles = dirname(dirname(home.installs.find(({ id }) => id === "claude-code-proxy")!.bundle));
+  const standard = join(bundles, HOST_ID, "1.0.0");
+  mkdirSync(standard, { recursive: true });
+  writeFileSync(join(standard, "host.json"), JSON.stringify({ plugins: ["claude-code-proxy"] }));
+}
+
+const LATE = "is still starting";
+
+/** The repair of a layer that is late, which a window that watches renews. */
+function late(): Record<string, unknown> {
+  const now = Date.now();
+  return { state: "again", text: "the window was told", why: LATE, due: now, started: now, until: now + RUN_BOUND };
+}
+
+/** Every request that carries a prompt or asks for models. */
+const EVERY_ASKING = [
+  { path: "/v1/messages", body: MESSAGES },
+  { path: "/v1/messages", body: STREAMED_MESSAGES },
+  { path: "/v1/messages/count_tokens", body: MESSAGES },
+  { path: "/v1/messages/batches", body: JSON.stringify({ requests: [] }) },
+  { path: "/v1/messages", body: "no json" },
+  { method: "GET", path: "/v1/models" },
+  { method: "GET", path: `/v1/models/${MODEL}` },
+];
+
+/** Has alpha be enabled and not installed as the session began, as after a cleared cache. */
+function withoutAlphasBundle(home: Home): void {
+  rmSync(home.installs.find(({ id }) => id === "alpha")!.bundle, { recursive: true });
+  const file = join(dirname(home.processes), "wire", `${HOST_ID}.plugins`);
+  const { planned } = JSON.parse(readFileSync(file, "utf8"));
+  delete planned.alpha;
+  writeFileSync(file, JSON.stringify({ planned, missing: { alpha: true } }));
+}
+
+function settingsOf(home: Home): string {
+  return join(home.base, "portable", "settings.json");
+}
+
+/** Switches a plugin on or off as its user does beside an open window. */
+function switched(home: Home, id: string, enabled: boolean): void {
+  const settings = JSON.parse(readFileSync(settingsOf(home), "utf8"));
+  settings.plugins[id].enabled = enabled;
+  writeFileSync(settingsOf(home), JSON.stringify(settings));
+}
+
+function disable(home: Home, id: string): void {
+  switched(home, id, false);
+}
+
+/** Ends the front door and starts another for the same session, as whoever watches it does. */
+async function replaced(run: Running): Promise<void> {
+  await run.host.stop();
+  const log = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
+  running.push({ ...run, host: await startHost({ hostLibraryPath: run.home.runtime, arguments: [LANGUAGE, HOST_ID], log }) });
+  running.splice(running.indexOf(run), 1);
+}
+
 async function started(installs: readonly Install[], prepared: (home: Home) => void = () => undefined): Promise<Running> {
   const home = await homeWith(installs);
   prepared(home);
@@ -265,7 +340,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
       const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
 
       expect(answer.status, answer.body).toBe(429);
-      expect(answer.headers["x-upstream"]).toBe("beta");
+      expect(answer.headers["x-upstream"]).toBe("alpha");
       expect(Number(answer.headers["retry-after"])).toBeGreaterThan(100);
       expect(JSON.parse(answer.body)).toMatchObject({ type: "error", error: { type: "rate_limit_error" } });
       expect(JSON.parse(answer.body).error.message).toMatch(/^You've hit your usage limit · resets at \d{1,2}:\d{2} (AM|PM) UTC$/);
@@ -417,14 +492,15 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(probe()?.handledMaxTokens.map((limit) => (limit === null ? null : Number(limit)))).toEqual([321, 16]);
   }, RUN_BOUND);
 
-  it("names the loader's login command when no provider offers the model", async () => {
+  it("names the command that opens the interface when no provider offers the model", async () => {
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain", { emptyUntilAsk: "1000" })]);
 
     const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
 
     expect(answer.status, answer.body).toBe(503);
-    expect(JSON.parse(answer.body).error.message).toContain("log a provider in with spisor-host action claude-code-loader alpha login");
+    expect(JSON.parse(answer.body).error.message).toContain("sign in to a provider or map the model in the interface, which claude-code-loader opens");
+    expect(answer.body).not.toContain("routing.modelMap");
   }, RUN_BOUND);
 
   it("logs an answer C refuses once, counts it as failed and asks again after the usual pause", async () => {
@@ -615,6 +691,43 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(upstream.received).toHaveLength(0);
   }, RUN_BOUND);
 
+  it.each([
+    ["without one", {}, {}],
+    ["with the window the user set for it", { routing: { defaultContext: 128_000 } }, { max_input_tokens: 128_000 }],
+  ])("lists a model whose provider stated no size %s, and one with its sizes as they are", async (_how, settings, sizes) => {
+    const port = await freePort();
+    await started([proxyInstall(port, settings), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "small", context: "32768", output: "4096" })]);
+
+    const listed = await sent(port, { method: "GET", path: "/v1/models" });
+    const looked = await sent(port, { method: "GET", path: `/v1/models/${MODEL}` });
+
+    const silent = { type: "model", id: MODEL, display_name: MODEL, created_at: expect.any(String), ...sizes };
+    expect(JSON.parse(listed.body).data).toEqual([silent, expect.objectContaining({ id: "small", max_input_tokens: 32_768, max_tokens: 4_096 })]);
+    expect(JSON.parse(looked.body)).toEqual(silent);
+  }, RUN_BOUND);
+
+  it("hands a request naming no maximum the default for a model whose provider stated no output limit", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+
+    await sent(port, { path: "/v1/messages", body: JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "hi" }] }) });
+
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledMaxTokens.map(Number)).toEqual([64_000]);
+  }, RUN_BOUND);
+
+  it("looks a model up as a message naming it is answered, an alias and a tier nobody mapped among them", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ opus: "alpha/small" })), providerInstall("alpha", "plain", { model: "small", context: "65536" }), providerInstall("beta", "plain", { model: "local-haiku" })]);
+    const answering = async (id: string): Promise<string> => {
+      const { body } = await sent(port, { method: "GET", path: `/v1/models/${id}` });
+      return JSON.parse(body).id;
+    };
+
+    for (const id of ["opus", "sonnet", "claude-sonnet-4-5", "small"]) expect(await answering(id), id).toBe("small");
+    for (const id of ["haiku", "claude-haiku-4-5", "local-haiku"]) expect(await answering(id), id).toBe("local-haiku");
+    for (const id of ["sonnet", "haiku"]) expect((await sent(port, { path: "/v1/messages", body: asking(id) })).body).toContain(id === "sonnet" ? "served by alpha" : "served by beta");
+  }, RUN_BOUND);
+
   it("answers C's 404 for a model id whose escape is malformed", async () => {
     const port = await freePort();
     await started([proxyInstall(port), providerInstall("alpha", "plain")]);
@@ -634,7 +747,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
       refused: expect.stringContaining(`claude-code-proxy is enabled but did not start: its activate threw: port ${port} on 127.0.0.1 is already in use, so the proxy cannot listen; fix: stop what listens on port ${port}`),
       fix: "fix or disable claude-code-proxy",
     });
-    expect(readyRecord(run.home).refused).toContain(`set proxy.port in ${run.home.installs.find((install) => install.id === "claude-code-proxy")!.settings_file} to a free port`);
+    expect(readyRecord(run.home).refused).toContain("or choose a free one as proxy.port with claude-code-loader loader settings");
   }, RUN_BOUND);
 });
 
@@ -731,13 +844,17 @@ describe("what the proxy sends upstream", () => {
     ["nothing", {}, "a provider has not answered"],
     ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "the provider alpha has not answered"],
   ])("is no model of a provider whose models are refused, which is the user's to end after ten seconds, with %s mapped", async (_what, settings, why) => {
+    const wall = Date.now;
+    let setBack = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => wall() - setBack);
     const port = await freePort();
     await started([proxyInstall(port, settings), providerInstall("alpha", "models-refused")]);
 
     const first = await sent(port, { path: "/v1/messages", body: MESSAGES });
     await expectEveryModelRefused(port, why);
     await waited(10_000);
-    const last = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    setBack = 60_000;
+    const last = await sent(port, { path: "/v1/messages", body: MESSAGES }).finally(() => clock.mockRestore());
 
     expectRefused(first, `${why} yet`);
     expectRefused(last, `${why} which models it serves`);
@@ -836,7 +953,7 @@ describe("what the proxy sends upstream", () => {
 
     expect(upstream.received.map(({ url }) => url)).toEqual(asked.map(({ path }) => path));
     expect(upstream.received[2]?.body).toBe(unreadable);
-    expect(here).toEqual([200, 200, 400, 400, 200, 404, 400, 400]);
+    expect(here).toEqual([200, 200, 400, 400, 200, 200, 400, 400]);
   }, RUN_BOUND);
 
   it("is no body and no text in a query, whatever the method and the path", async () => {
@@ -853,6 +970,65 @@ describe("what the proxy sends upstream", () => {
     for (const what of asked) expect((await sent(port, what)).status, `${what.path} ${JSON.stringify(what)}`).toBe(400);
 
     expect(upstream.received).toHaveLength(0);
+  }, RUN_BOUND);
+
+  it("is nothing while a provider of the session is late, which each 503 names and Claude Code repeats", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, late()));
+    for (const asked of EVERY_ASKING) await sent(port, asked);
+    const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    expectRefused(answer, `the provider far is not there yet, as the c layer ${LATE}`);
+    expect(answer.headers.connection).toBe("close");
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it("is nothing after a provider of the session was given up, whose 503 says why and is not repeated", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, { state: "away", cause: "given up", text: "the window was told", why: "ended 4 times" }));
+    for (const asked of EVERY_ASKING) await sent(port, asked);
+    const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    expectRefused(answer, "the provider far is not running, as the c layer ended 4 times");
+    expect(answer.headers.connection).not.toBe("close");
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it("is nothing while it cannot be told how the session's providers stand", async () => {
+    const port = await freePort();
+    const { home } = await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, late()));
+    writeFileSync(join(dirname(home.processes), "wire", `${HOST_ID}.json`), "{");
+    for (const asked of EVERY_ASKING) await sent(port, asked);
+    expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), "it cannot be told which providers this session has");
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it.each([
+    ["written in the proxy's language", () => providerInstall("alpha", "plain"), "alpha", {}],
+    ["of another layer", () => farProviderInstall(), "far", {}],
+    ["that has not answered yet", () => providerInstall("alpha", "plain", { modelsDelay: "60000" }), "alpha", {}],
+  ])("is nothing after a provider %s was disabled and the front door replaced", async (_which, provider, id) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), provider()], (home) => formedWith(home, late()));
+    disable(run.home, id);
+    await replaced(run);
+    for (const asked of EVERY_ASKING) await sent(port, asked);
+    expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), `the provider ${id} is not running, as it was disabled while this session was open`);
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it("is nothing while a plugin of the session is enabled and not installed, whose 503 says what to do", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")], withoutAlphasBundle);
+    expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), "as alpha is enabled and not installed, so nothing serves claude-sonnet-4-5: install it or disable it");
+    expect(upstream.received).toEqual([]);
+    disable(run.home, "alpha");
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).headers["x-upstream"]).toBe("fake");
+  }, RUN_BOUND);
+
+  it("is served by the provider that runs while another is late", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port), providerInstall("alpha", "plain"), farProviderInstall()], (home) => formedWith(home, late()));
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(200);
+    expect(upstream.received).toEqual([]);
   }, RUN_BOUND);
 
   it("is everything again in a session started without the provider", async () => {
@@ -935,5 +1111,367 @@ describe("what the proxy sends upstream", () => {
 
     expect(hello.headers["x-upstream"]).toBe("fake");
     expect(read.headers["x-upstream"]).toBe("fake");
+  }, RUN_BOUND);
+});
+
+const OPUS = "claude-opus-4-5";
+const LOGIN = { authorization: "Bearer the-users-own", "user-agent": "claude-cli/2.1", "anthropic-beta": "a,b" };
+const OWN_LOGIN = { ownLogin: true };
+const ALPHA = { provider: "alpha", model: MODEL };
+
+/** Written as no encoder of ours would, so a body read and written again shows. */
+const OWN_BODY = `{ "model" : "${OPUS}",\n "max_tokens":16, "n":1.0e1, "messages" : [ {"role":"user","content":"h\\u0069"} ] }`;
+
+function chained(slots: Record<string, unknown[]>): Record<string, unknown> {
+  return { routing: { modelMap: slots } };
+}
+
+function limitedUntil(milliseconds: number): (response: ServerResponse) => void {
+  return (response) => {
+    response.writeHead(429, { "content-type": "application/json", "anthropic-ratelimit-unified-reset": String(milliseconds / 1000), "x-own": "yes" });
+    response.end('{"type":"error", "error":{"type":"rate_limit_error","message":"limited"}}');
+  };
+}
+
+/** What a window of Claude Code sends for a prompt, with the line it is told of a refused login once. */
+const WINDOW = { ...LOGIN, "user-agent": "claude-cli/2.1.355 (external, cli)", "x-claude-code-session-id": "one" };
+const TALK = JSON.stringify({ model: OPUS, max_tokens: 16, stream: true, tools: [{ name: "Read", input_schema: { type: "object" } }], messages: [{ role: "user", content: "hi" }] });
+const REFUSED_LINE = "forebay: Your own login was refused, so another model answers until you sign in again: type /login.";
+
+function refusing(...logins: string[]): (response: ServerResponse) => void {
+  return (response) => void response.writeHead(logins.includes(response.req.headers.authorization ?? "") ? 401 : 200, { "x-own": "yes" }).end("{}");
+}
+
+/** Who answered a window's prompt, and whether the answer began with the line. */
+function answeredBy({ status, headers, body }: Answer): string {
+  const who = status === 200 && headers["x-own"] !== "yes" ? "alpha" : `own ${status}`;
+  return body.includes(REFUSED_LINE) ? `${who}, told` : who;
+}
+
+function served(answer: Answer): string {
+  return answer.status === 200 ? JSON.parse(answer.body).content?.[0]?.text ?? "the upstream" : `${answer.status}`;
+}
+
+describe("a provider the user switches off while windows are open", () => {
+  const REFUSAL = "the provider alpha is switched off, so nothing serves claude-sonnet-4-5: switch it on again or choose another model in the interface, which claude-code-loader opens";
+  const ask = async (port: number, body = MESSAGES): Promise<Answer> => sent(port, { path: "/v1/messages", body });
+  const probeOf = (run: Running): CallProbe => run.host.service<CallProbe>("alpha", "alpha:probe")!;
+
+  it("gets no prompt from that moment on, nor does the upstream, and serves at once when it is switched on again", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+    expect((await ask(port)).status).toBe(200);
+    disable(run.home, "alpha");
+    for (const asked of EVERY_ASKING) await sent(port, asked);
+    const refused = await ask(port);
+    expect(refused).toMatchObject({ status: 503, headers: { "x-should-retry": "false" } });
+    expect(JSON.parse(refused.body).error.message).toBe(REFUSAL);
+    expect(listedIds((await sent(port, { method: "GET", path: "/v1/models" })).body)).toEqual([]);
+    expect(probeOf(run).handledTokens).toHaveLength(1);
+    expect(upstream.received).toEqual([]);
+
+    switched(run.home, "alpha", true);
+    expect((await ask(port)).status).toBe(200);
+  }, RUN_BOUND);
+
+  it("is passed over for the next target of an order", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chainOfBoth()), providerInstall("alpha", "plain"), providerInstall("beta", "plain")]);
+    expect((await ask(port)).body).toContain("served by alpha");
+    disable(run.home, "alpha");
+    expect((await ask(port)).body).toContain("served by beta");
+    switched(run.home, "alpha", true);
+    expect((await ask(port)).body).toContain("served by alpha");
+  }, RUN_BOUND);
+
+  it("ends an answer that is running as it is", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "hang")]);
+    const running = ask(port, STREAMED_MESSAGES);
+    while (probeOf(run).handledTokens.length === 0) await waited(5);
+    disable(run.home, "alpha");
+    const meanwhile = await ask(port, STREAMED_MESSAGES);
+    expect(meanwhile.status).toBe(503);
+    expect(await running).toMatchObject({ status: 200, body: expect.stringContaining("first") });
+  }, RUN_BOUND);
+
+  it("is not asked by a request that waited for another target while it was switched off", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN, ALPHA] })), providerInstall("alpha", "plain")]);
+    upstream.answersWith((response) => {
+      disable(run.home, "alpha");
+      response.writeHead(529).end("{}");
+    });
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })).body).toContain("alpha was switched off");
+    expect(probeOf(run).handledTokens).toEqual([]);
+  }, RUN_BOUND);
+
+  it("stays as it was while the settings cannot be read, which the log says once", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+    const whole = readFileSync(settingsOf(run.home), "utf8");
+    writeFileSync(settingsOf(run.home), whole.slice(0, 20));
+    expect([(await ask(port)).status, (await ask(port)).status]).toEqual([200, 200]);
+    writeFileSync(settingsOf(run.home), whole);
+    disable(run.home, "alpha");
+    expect((await ask(port)).status).toBe(503);
+    writeFileSync(settingsOf(run.home), "");
+    expect(JSON.parse((await ask(port)).body).error.message).toBe(REFUSAL);
+    rmSync(settingsOf(run.home));
+    expect((await ask(port)).status).toBe(503);
+    await run.host.stop();
+    expect(loggedIn(run.home).match(/so every provider stays switched on or off as it was/g)).toHaveLength(3);
+  }, RUN_BOUND);
+});
+
+describe("a model set to the user's own login", () => {
+  async function ownFirst(settings = chained({ opus: [OWN_LOGIN, ALPHA] }), mode = "plain"): Promise<{ port: number; run: Running }> {
+    const port = await freePort();
+    return { port, run: await started([proxyInstall(port, settings), providerInstall("alpha", mode)]) };
+  }
+
+  it("goes out as Claude Code sent it, and its answer comes back as the service gave it", async () => {
+    const { port, run } = await ownFirst();
+    const packed = gzipSync("event: ping\ndata: {}\n\n");
+    upstream.answersWith((response) => {
+      response.writeHead(200, { "content-type": "text/event-stream", "content-encoding": "gzip", "request-id": "r1" });
+      response.end(packed);
+    });
+
+    const answer = await sent(port, { path: "/v1/messages?beta=true", headers: LOGIN, body: OWN_BODY });
+
+    expect(answer).toMatchObject({ status: 200, headers: { "content-encoding": "gzip", "request-id": "r1" }, body: packed.toString("utf8") });
+    expect(upstream.received).toHaveLength(1);
+    expect(upstream.received[0]).toMatchObject({ url: "/v1/messages?beta=true", headers: LOGIN, body: OWN_BODY });
+    await run.host.stop();
+    expect(loggedIn(run.home) + JSON.stringify(run.logged)).not.toContain("the-users-own");
+  }, RUN_BOUND);
+
+  it("is reached by no model the user set elsewhere, and by an unset one only when it comes first", async () => {
+    const { port } = await ownFirst(chained({ opus: [ALPHA, OWN_LOGIN], sonnet: [OWN_LOGIN] }));
+    for (const model of [OPUS, MODEL.replace("sonnet", "haiku"), "unknown-model"]) {
+      expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(model) })), model).toBe("served by alpha");
+    }
+    expect(upstream.received).toEqual([]);
+    expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking("claude-sonnet-5-5") }))).toBe("the upstream");
+  }, RUN_BOUND);
+
+  it("falls to the next target while it is limited, and is asked again after its reset", async () => {
+    const { port } = await ownFirst();
+    const reset = Math.ceil(Date.now() / 1000 + 3) * 1000;
+    const ask = async (): Promise<string> => served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }));
+    upstream.answersWith(limitedUntil(reset));
+
+    expect(await ask()).toBe("served by alpha");
+    upstream.answersWith(undefined);
+    expect(await ask()).toBe("served by alpha");
+    expect(upstream.received).toHaveLength(1);
+    await waited(reset - Date.now() + 50);
+    expect(await ask()).toBe("the upstream");
+  }, RUN_BOUND);
+
+  it("hands Claude Code the first refusal of a login to renew it, then falls over and tells the user once", async () => {
+    const { port } = await ownFirst(undefined, "stream");
+    const ask = (authorization: string, body = TALK, headers: Record<string, string> = {}): Promise<Answer> => sent(port, { path: "/v1/messages", headers: { ...WINDOW, ...headers, authorization }, body });
+    upstream.answersWith((response) => void response.writeHead(401, { "x-own": "yes" }).end("{}"));
+
+    expect((await ask("Bearer ended", JSON.stringify({ model: OPUS, max_tokens: 1, messages: [{ role: "user", content: "quota" }] }))).status).toBe(401);
+    expect(await ask("Bearer ended")).toMatchObject({ status: 401, headers: { "x-own": "yes" } });
+    const unread = [
+      await ask("Bearer ended", JSON.stringify({ ...JSON.parse(TALK), tools: [] })),
+      await ask("Bearer ended", JSON.stringify({ ...JSON.parse(TALK), output_config: { format: { type: "json_schema", schema: {} } } })),
+      await ask("Bearer ended", TALK, { "user-agent": "claude-cli/2.1.355 (external, sdk-cli)" }),
+      await ask("Bearer ended", TALK, { "user-agent": "claude-cli/2.1.355 (external, sdk-ts, agent-sdk/0.2.1)" }),
+      await ask("Bearer ended", TALK, { "x-claude-code-agent-id": "a1" }),
+      await ask("Bearer ended", TALK, { "x-claude-code-compaction": "auto" }),
+    ];
+    for (const answer of unread) {
+      expect(answer.status).toBe(200);
+      expect(answer.body).toContain("streamed by alpha");
+      expect(answer.body).not.toContain(REFUSED_LINE);
+    }
+    const first = await ask("Bearer ended");
+    expect(first.body).toContain(REFUSED_LINE);
+    expect(first.body).toContain("streamed by alpha");
+    expect(first.body.match(/"type":"content_block_start","index":\d/g)).toEqual(['"type":"content_block_start","index":0', '"type":"content_block_start","index":1']);
+    expect((await ask("Bearer ended")).body).not.toContain(REFUSED_LINE);
+    expect((await ask("Bearer renewed and refused")).body).toContain(REFUSED_LINE);
+
+    upstream.answersWith(undefined);
+    expect((await ask("Bearer renewed")).headers["x-upstream"]).toBe("fake");
+    upstream.answersWith((response) => void response.writeHead(401).end("{}"));
+    expect((await ask("Bearer renewed")).status).toBe(401);
+  }, RUN_BOUND);
+
+  it("knows the refused login of each window apart from every other", async () => {
+    const { port } = await ownFirst(undefined, "stream");
+    const ask = async (window: string, login: string): Promise<string> =>
+      answeredBy(await sent(port, { path: "/v1/messages", headers: { ...WINDOW, "x-claude-code-session-id": window, authorization: login }, body: TALK }));
+    upstream.answersWith(refusing("Bearer ended", "Bearer ended too", "Bearer renewed and refused"));
+
+    expect([await ask("one", "Bearer ended"), await ask("one", "Bearer ended")]).toEqual(["own 401", "alpha, told"]);
+    expect([await ask("two", "Bearer ended too"), await ask("two", "Bearer ended too")]).toEqual(["own 401", "alpha, told"]);
+    expect([await ask("one", "Bearer ended"), await ask("two", "Bearer ended too")]).toEqual(["alpha", "alpha"]);
+    expect(await ask("three", "Bearer good")).toBe("own 200");
+    expect([await ask("one", "Bearer ended"), await ask("two", "Bearer ended too")]).toEqual(["alpha", "alpha"]);
+    expect(await ask("one", "Bearer renewed and refused")).toBe("alpha, told");
+  }, RUN_BOUND);
+
+  it("tells every window that the same login is refused, each once", async () => {
+    const { port } = await ownFirst(undefined, "stream");
+    const ask = async (window: string): Promise<string> => answeredBy(await sent(port, { path: "/v1/messages", headers: { ...WINDOW, "x-claude-code-session-id": window }, body: TALK }));
+    upstream.answersWith(refusing(LOGIN.authorization));
+
+    expect([await ask("one"), await ask("one"), await ask("two"), await ask("two"), await ask("one")]).toEqual(["own 401", "alpha, told", "alpha, told", "alpha", "alpha"]);
+  }, RUN_BOUND);
+
+  it("tells of a refused login with the first answer that comes, not with one a provider refused", async () => {
+    const { port } = await ownFirst(undefined, "limited-once");
+    const ask = async (): Promise<string> => answeredBy(await sent(port, { path: "/v1/messages", headers: WINDOW, body: TALK }));
+    upstream.answersWith(refusing(LOGIN.authorization));
+
+    expect(await ask()).toBe("own 401");
+    expect((await sent(port, { path: "/v1/messages", headers: WINDOW, body: TALK })).status).toBe(429);
+    expect([await ask(), await ask()]).toEqual(["alpha, told", "alpha"]);
+  }, RUN_BOUND);
+
+  it("holds nothing but its own messages for limited, and no other login", async () => {
+    const { port } = await ownFirst();
+    const ask = async (authorization = LOGIN.authorization): Promise<string> => served(await sent(port, { path: "/v1/messages", headers: { ...LOGIN, authorization }, body: OWN_BODY }));
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
+    expect((await sent(port, { path: "/v1/messages/count_tokens", headers: LOGIN, body: OWN_BODY })).status).toBe(200);
+    upstream.answersWith(undefined);
+    expect(await ask()).toBe("the upstream");
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
+    expect(await ask()).toBe("served by alpha");
+    upstream.answersWith(undefined);
+    expect(await ask()).toBe("served by alpha");
+    expect(await ask("Bearer another account")).toBe("the upstream");
+  }, RUN_BOUND);
+
+  it("tells when the first of two limited targets answers again", async () => {
+    const { port } = await ownFirst(undefined, "rate-limited");
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 5_000));
+    const answer = await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    expect(answer.status).toBe(429);
+    expect(Number(answer.headers["retry-after"])).toBeLessThan(10);
+  }, RUN_BOUND);
+
+  it("ends the connection with an answer in place of a provider that is not there, which can then join", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, chained({ opus: [{ provider: "late", model: MODEL }, OWN_LOGIN], sonnet: [OWN_LOGIN] })), providerInstall("alpha", "plain")]);
+    const ask = (model: string): Promise<Answer> => sent(port, { path: "/v1/messages", headers: { ...LOGIN, connection: "keep-alive" }, body: asking(model) });
+    expect((await ask(OPUS)).headers.connection).toBe("close");
+    expect((await ask(MODEL)).headers.connection).toBe("keep-alive");
+  }, RUN_BOUND);
+
+  it("hands on the service's own words when nobody comes after it", async () => {
+    const { port } = await ownFirst(chained({ opus: [OWN_LOGIN] }));
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
+    for (let round = 0; round < 2; round++) {
+      const answer = await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+      expect(answer).toMatchObject({ status: 429, headers: { "x-own": "yes" }, body: '{"type":"error", "error":{"type":"rate_limit_error","message":"limited"}}' });
+    }
+    expect(upstream.received).toHaveLength(2);
+  }, RUN_BOUND);
+
+  it("asks no provider for a longer reply than its model can write, as Claude Code names its maximum for its own", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN, ALPHA], sonnet: [ALPHA] })), providerInstall("alpha", "plain", { output: "8192" })]);
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
+    const asking = (model: string, thinking: unknown): string => JSON.stringify({ model, max_tokens: 128_000, thinking, messages: [{ role: "user", content: "hi" }] });
+
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(OPUS, { type: "enabled", budget_tokens: 127_999 }) });
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(MODEL, { type: "adaptive" }) });
+
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledMaxTokens.map(Number)).toEqual([8192, 8192]);
+  }, RUN_BOUND);
+
+  it("answers after a provider that is limited", async () => {
+    const { port } = await ownFirst(chained({ opus: [ALPHA, OWN_LOGIN] }), "rate-limited");
+    expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }))).toBe("the upstream");
+    expect(upstream.received[0]!.body).toBe(OWN_BODY);
+  }, RUN_BOUND);
+
+  it("falls over at an overloaded and an unreachable service, and hands on a fault of the request", async () => {
+    const { port } = await ownFirst();
+    const ask = async (): Promise<string> => served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }));
+    const answering = (status: number) => (response: ServerResponse) => void response.writeHead(status).end("{}");
+    upstream.answersWith(answering(503));
+    expect(await ask()).toBe("served by alpha");
+    upstream.answersWith(answering(400));
+    expect(await ask()).toBe("400");
+    upstream.answersWith((response) => response.destroy());
+    expect(await ask()).toBe("served by alpha");
+  }, RUN_BOUND);
+
+  it("waits for no more of a failed answer than its headers, and lets go of it", async () => {
+    const { port } = await ownFirst();
+    let isClosed = false;
+    upstream.answersWith((response) => {
+      response.on("close", () => (isClosed = true));
+      response.writeHead(529);
+      response.write("{");
+    });
+    expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }))).toBe("served by alpha");
+    await expect.poll(() => isClosed, { timeout: 5_000 }).toBe(true);
+  }, RUN_BOUND);
+
+  it("hands on the first byte before there is a second", async () => {
+    const { port } = await ownFirst();
+    let isClosed = false;
+    upstream.answersWith((response) => {
+      response.on("close", () => (isClosed = true));
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("event: ping\n");
+    });
+    await abandonedAfterFirstBytes(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    await expect.poll(() => isClosed, { timeout: 5_000 }).toBe(true);
+  }, RUN_BOUND);
+
+  it("ends its request when Claude Code goes away before it answered", async () => {
+    const { port } = await ownFirst();
+    let isClosed = false;
+    upstream.answersWith((response) => response.on("close", () => (isClosed = true)));
+    const asked = pending(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    await expect.poll(() => upstream.received.length, { timeout: 5_000 }).toBe(1);
+    await asked.abandon();
+    await expect.poll(() => isClosed, { timeout: 5_000 }).toBe(true);
+  }, RUN_BOUND);
+
+  it("is sent the conversation without the thinking a provider left in it", async () => {
+    const { port } = await ownFirst();
+    const said = '{"type":"text","text":"so"}';
+    const body = (blocks: string): string => `{"model":"${OPUS}", "messages":[{"role":"assistant","content":[${blocks}]},{"role":"user","content":"hi"}]}`;
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: body(`{"type":"thinking","thinking":"x","signature":"forebay:s"},${said}`) });
+    expect(upstream.received[0]).toMatchObject({ body: body(said), headers: { "content-length": String(body(said).length) } });
+  }, RUN_BOUND);
+
+  it("goes the same way with its counts, its batches and its lookups", async () => {
+    const { port } = await ownFirst();
+    const batch = (...models: string[]): string => JSON.stringify({ requests: models.map((model) => ({ custom_id: model, params: { model } })) });
+    const ways = [
+      { path: "/v1/messages/count_tokens", body: OWN_BODY },
+      { path: "/v1/messages/batches", body: batch(OPUS, "claude-opus-4-1") },
+      { method: "GET", path: "/v1/messages/batches/b1" },
+      { path: "/v1/messages/batches/b1/cancel" },
+      { method: "GET", path: `/v1/models/${OPUS}` },
+    ];
+    for (const way of ways) expect((await sent(port, { ...way, headers: LOGIN })).headers["x-upstream"], way.path).toBe("fake");
+    expect(upstream.received.map(({ url }) => url)).toEqual(ways.map(({ path }) => path));
+    const mixed = await sent(port, { path: "/v1/messages/batches", headers: LOGIN, body: batch(OPUS, "gpt-5") });
+    expect(mixed.status).toBe(400);
+    expect(mixed.body).toContain("gpt-5 is not mapped to it");
+    expect(upstream.received).toHaveLength(ways.length);
+  }, RUN_BOUND);
+
+  it("is refused in one sentence without a login, and nothing goes out", async () => {
+    const { port } = await ownFirst(chained({ opus: [OWN_LOGIN] }));
+    const placeholder = { authorization: "Bearer sk-ant-loader-proxy" };
+    for (const headers of [{}, placeholder]) {
+      expectRefused(await sent(port, { path: "/v1/messages", headers, body: OWN_BODY }), "sign in to the application itself and start it again");
+      expect((await sent(port, { method: "GET", path: `/v1/models/${OPUS}`, headers })).status).toBe(404);
+    }
+    expect(upstream.received).toEqual([]);
   }, RUN_BOUND);
 });

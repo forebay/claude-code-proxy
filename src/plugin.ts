@@ -1,8 +1,10 @@
 import { createServer, type Server } from "node:http";
 import type { PluginContext } from "@weivel/typescript/context";
 import { Catalog } from "./catalog.js";
+import { messageOf } from "./error-message.js";
+import { OwnMemory } from "./own-memory.js";
 import { serve, type Proxy } from "./serve.js";
-import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, PROVIDER_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Provider, type Routing } from "./services.js";
+import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, PROVIDER_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Provider, type Routing, type Session, type SessionPlan } from "./services.js";
 import { readSettings, type ProxySettings } from "./settings.js";
 
 const PROVIDER_CAPABILITY = "forebay.provider";
@@ -11,6 +13,14 @@ interface Running {
   readonly server: Server;
   readonly catalog: Catalog;
   readonly unwatch: () => void;
+}
+
+/**
+ * Epoch milliseconds that only run forward.
+ * @implNote The catalog tells how long it waited for a provider by them, and a system sets its clock back while running.
+ */
+function steadyNow(): number {
+  return performance.timeOrigin + performance.now();
 }
 
 function required<Service>(context: PluginContext, id: string): Service {
@@ -69,7 +79,7 @@ function listened(server: Server, port: number, address: string): Promise<NodeJS
 
 /** Listens where C's `port` answers for the setting; a listen that fails is refused in C's words. */
 async function listening(routing: Routing, settings: ProxySettings, server: Server): Promise<number> {
-  const argument = { value: settings.port, settings_file: settings.settingsFile };
+  const argument = { value: settings.port, interface_command: settings.interfaceCommand };
   const { port, address } = await refusalAsError(routing.port({ argument }));
   const error = await listened(server, port, address);
   if (error === undefined) return port;
@@ -78,20 +88,50 @@ async function listening(routing: Routing, settings: ProxySettings, server: Serv
   throw error;
 }
 
+/**
+ * The providers this session was to run as they stand now, or why that cannot be told, which C never takes for none.
+ * @implNote Each member is named, since a struct of the binding refuses one it does not declare.
+ */
+async function planOf(session: Session): Promise<SessionPlan> {
+  try {
+    const { plugins } = await session.providers_of({ argument: { service: PROVIDER_CAPABILITY } });
+    return { providers: plugins.map(({ id, is_serving, is_awaited, is_next_session, is_switched_off, reason }) => ({ id, is_serving, is_awaited, is_next_session, is_switched_off, reason })) };
+  } catch (error) {
+    const { detail, fix } = error as { detail?: string | null; fix?: string | null };
+    return { providers: [], unknown: detail ?? messageOf(error), ...(fix ? { unknown_fix: fix } : {}) };
+  }
+}
+
+/**
+ * Answers the providers switched off as the settings say at each call, telling the log once when they cannot be read.
+ * @implNote Until they can be read again what they last said holds, so a file cut short switches nothing.
+ */
+function switchedOffReader(session: Session, warn: (message: string) => void): () => Promise<ReadonlySet<string>> {
+  let warned: string | undefined;
+  return async () => {
+    const { ids, unread } = await session.switched_off({});
+    if (unread && unread !== warned) warn(`${unread}, so every provider stays switched on or off as it was`);
+    warned = unread ?? undefined;
+    return new Set(ids);
+  };
+}
+
 async function started(context: PluginContext): Promise<Running> {
   const routing = required<Routing>(context, "routing");
   const anthropic = required<Anthropic>(context, "anthropic");
   const log = required<Log>(context, "weivel.log");
+  const session = required<Session>(context, "session");
   const enums = enumsOf(context, { routing, anthropic, log });
   const settings = await readSettings(required<Config>(context, "weivel.config"));
   const providerType = context.capability<Provider>(PROVIDER_CAPABILITY);
   const writeLog = logWriter(log, enums);
+  const warn = (message: string): void => writeLog([{ level: enums.routing.forebay_log_level.FOREBAY_LOG_WARN, message }]);
   const limits = await routing.limits({});
   const providers = (): Provider[] => context.capabilities.all(providerType);
-  const catalog = await Catalog.opened({ providers, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, writeLog, now: Date.now });
+  const catalog = await Catalog.opened({ providers, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, writeLog, now: steadyNow });
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(providerType, () => catalog.noticed());
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), writeLog };
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), ownMemory: new OwnMemory(), sessionPlan: () => planOf(session), switchedOff: switchedOffReader(session, warn), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     proxy.port = await listening(routing, settings, server);

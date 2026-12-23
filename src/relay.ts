@@ -1,6 +1,7 @@
 import type { ServerResponse } from "node:http";
 import { messageOf } from "./error-message.js";
 import type { Anthropic, Body, Enums, Handle, Provider, ProviderEnums, ProviderNextAnswer, Report } from "./services.js";
+import type { ToldFirst } from "./told-first.js";
 import { headersOf } from "./wire.js";
 
 /** One request's stream to the client: the encoder C keeps one provider's stream state in, and whether a byte went out. */
@@ -21,12 +22,12 @@ export class Relay {
 
   /**
    * Reads a provider's stream to its end or its failure through an encoder of its own, answering the report for
-   * `step`, or undefined once the client went away.
+   * `step`, or undefined once the client went away; `told` is what the user reads before it.
    *
    * @implNote A stream is read by one thread at a time, so once the client went away the stream is released only
    * after the `next` still running on it has settled, which the cancelled call makes soon, and no `next` follows.
    */
-  async relayed(provider: Provider, stream: unknown): Promise<Report | undefined> {
+  async relayed(provider: Provider, stream: unknown, told?: ToldFirst): Promise<Report | undefined> {
     let pending: Promise<ProviderNextAnswer> | undefined;
     try {
       this.#encoder ??= await this.#anthropic.stream_encoder_open({});
@@ -36,9 +37,9 @@ export class Relay {
         if (next === undefined) return undefined;
         pending = undefined;
         if (next.kind === this.#enums.provider.forebay_provider_next_kind.FOREBAY_PROVIDER_NEXT_EVENT) {
-          await this.#written((encoder) => this.#anthropic.stream_encode({ argument: { encoder, events: [next.event] } }));
+          await this.#written((encoder) => this.#anthropic.stream_encode({ argument: { encoder, events: told?.before(next.event) ?? [next.event], shares_conversation: 1 } }));
         } else if (next.kind === this.#enums.provider.forebay_provider_next_kind.FOREBAY_PROVIDER_NEXT_END) {
-          await this.#written((encoder) => this.#anthropic.stream_encode_finish({ argument: { encoder, events: [] } }));
+          await this.#written((encoder) => this.#anthropic.stream_encode_finish({ argument: { encoder, events: [], shares_conversation: 1 } }));
           this.#response.end();
           return { kind: this.#enums.routing.forebay_report_kind.FOREBAY_REPORT_STREAMED };
         } else {
@@ -57,7 +58,7 @@ export class Relay {
   async endWithError(errorType: string | undefined, message: string | undefined): Promise<void> {
     const event = { kind: this.#enums.anthropic.forebay_ir_event_kind.FOREBAY_IR_EVENT_ERROR, error_type: errorType ?? null, message: message ?? null };
     try {
-      await this.#written((encoder) => this.#anthropic.stream_encode({ argument: { encoder, events: [event] } }));
+      await this.#written((encoder) => this.#anthropic.stream_encode({ argument: { encoder, events: [event], shares_conversation: 1 } }));
     } finally {
       this.#response.end();
     }

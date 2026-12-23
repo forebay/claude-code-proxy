@@ -7,7 +7,8 @@ export interface Snapshot {
   readonly byName: ReadonlyMap<string, Provider>;
   readonly catalog: readonly CatalogProvider[];
   readonly slots: readonly Slot[];
-  readonly entries: readonly CatalogModel[];
+  /** The models as a listing tells them. */
+  readonly listed: readonly CatalogModel[];
 }
 
 export interface CatalogOptions {
@@ -36,6 +37,26 @@ function timerKey(kind: number, round: number): string {
   return `${kind}:${round}`;
 }
 
+/** Each model as the first provider that offers it stated it, by its id, as C's entries take the first. */
+function statedModels(providers: readonly CatalogProvider[]): Map<string, CatalogModel> {
+  const stated = new Map<string, CatalogModel>();
+  for (const model of providers.flatMap(({ models }) => models ?? [])) if (!stated.has(model.id)) stated.set(model.id, model);
+  return stated;
+}
+
+/**
+ * C's entries as a listing tells them, a size nobody stated left out. C fills an unstated window with the setting, 0
+ * unless the user set one, and an unstated output limit with the number a request is sent with, which is no model's own.
+ */
+function listedModels(entries: readonly CatalogModel[], providers: readonly CatalogProvider[]): CatalogModel[] {
+  const stated = statedModels(providers);
+  return entries.map((entry) => ({
+    ...entry,
+    has_context: Number(entry.context) > 0 ? 1 : 0,
+    has_output: stated.get(entry.id)?.has_output === 1 ? 1 : 0,
+  }));
+}
+
 /**
  * The providers' models, kept by forebay-library's catalog object: this performs the asks it names, sets and clears
  * the timers it names and parks each request on the round it names until it lists that round as released.
@@ -46,6 +67,9 @@ export class Catalog {
   readonly #timers = new Map<string, NodeJS.Timeout>();
   readonly #parked = new Map<number, (() => void)[]>();
   readonly #names = new WeakMap<Provider, string>();
+  /** Which provider each implementation answered to be. */
+  readonly #answeredAs = new WeakMap<Provider, string>();
+  #withheld: ReadonlySet<string> = new Set();
   #byName = new Map<string, Provider>();
   #named = 0;
   #released = false;
@@ -72,6 +96,11 @@ export class Catalog {
   async standing(): Promise<Snapshot> {
     await this.#reported(this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_READ);
     return this.#read();
+  }
+
+  /** Has routing take these providers for ones that are not there, from the next read on until they are named no more. */
+  withhold(providers: ReadonlySet<string>): void {
+    this.#withheld = providers;
   }
 
   /**
@@ -103,7 +132,7 @@ export class Catalog {
    * @implNote Only the implementations offered now are held by name, so one that left can be collected.
    */
   #offered(): string[] {
-    const offered = this.#options.providers().map((provider) => {
+    const offered = this.#options.providers().filter((provider) => !this.#isWithheld(provider)).map((provider) => {
       let name = this.#names.get(provider);
       if (name === undefined) {
         this.#named += 1;
@@ -116,6 +145,11 @@ export class Catalog {
     return offered.map(([name]) => name);
   }
 
+  #isWithheld(provider: Provider): boolean {
+    const name = this.#answeredAs.get(provider);
+    return name !== undefined && this.#withheld.has(name);
+  }
+
   async #read(): Promise<Snapshot> {
     if (this.#released) throw new Error("the catalog was released, so the proxy is stopping");
     const read = await this.#options.routing.catalog_read({ argument: { catalog: this.#handle } });
@@ -123,9 +157,12 @@ export class Catalog {
     const byName = new Map<string, Provider>();
     read.implementations.forEach((implementation, index) => {
       const provider = this.#byName.get(implementation);
-      if (provider !== undefined) byName.set(names[index]!, provider);
+      if (provider === undefined) return;
+      byName.set(names[index]!, provider);
+      this.#answeredAs.set(provider, names[index]!);
     });
-    return { names, byName, catalog: read.providers, slots: read.slots, entries: read.entries };
+    if (names.some((name) => this.#withheld.has(name))) return this.standing();
+    return { names, byName, catalog: read.providers, slots: read.slots, listed: listedModels(read.entries, read.providers) };
   }
 
   async #requested(kind: number): Promise<void> {

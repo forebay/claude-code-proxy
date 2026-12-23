@@ -1,9 +1,11 @@
 import type { ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import type { OwnService } from "./own-service.js";
 import { Relay } from "./relay.js";
-import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Provider, ProviderHandleAnswer, Report, Routing, StepAnswer, StepArgument } from "./services.js";
+import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Provider, ProviderHandleAnswer, Report, Routing, SessionPlan, StepAnswer, StepArgument } from "./services.js";
 import type { ProxySettings } from "./settings.js";
+import { ToldFirst } from "./told-first.js";
 import { writeBody } from "./wire.js";
 import { zoneAt } from "./zone.js";
 
@@ -15,8 +17,13 @@ export interface Walker {
   readonly catalog: Catalog;
   /** The provider that last answered each model asked for, which C reads to tell when it changes. */
   readonly servedBy: Map<string, string>;
+  /** The providers the session was to run, as they stand at the call. */
+  readonly sessionPlan: () => Promise<SessionPlan>;
+  /** The providers the user switched off by now, which no request is sent to. */
+  readonly switchedOff: () => Promise<ReadonlySet<string>>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
   readonly passThrough: () => Promise<void>;
+  readonly ownService: OwnService;
   readonly estimateTokens: () => Promise<void>;
 }
 
@@ -28,8 +35,8 @@ export interface Request {
   readonly passThrough: boolean;
   /** A forebay_operation. */
   readonly operation: number;
-  /** The proxy's own answer over the models listed now, for a request it answers itself. */
-  readonly answerHere?: (entries: readonly CatalogModel[]) => Promise<void>;
+  /** The proxy's own answer over the catalog as it stands now, for a request it answers itself. */
+  readonly answerHere?: (snapshot: Snapshot) => Promise<void>;
 }
 
 interface Exchange {
@@ -40,7 +47,10 @@ interface Exchange {
   readonly signal: AbortSignal;
   snapshot: Snapshot;
   refreshed: boolean;
+  session?: SessionPlan;
   failureBody?: string;
+  /** What the user is to read before the answer, unless another answer began with it by then. */
+  told?: string;
 }
 
 function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArgument {
@@ -55,24 +65,46 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
     pass_through: exchange.request.passThrough ? 1 : 0,
     operation: exchange.request.operation,
     refreshed: exchange.refreshed ? 1 : 0,
-    login_command: settings.loginCommand,
-    settings_file: settings.settingsFile,
+    interface_command: settings.interfaceCommand,
+    own_service: exchange.walker.ownService.argumentFor(exchange.request.model),
     ...(before === undefined ? {} : { served_by: before }),
+    ...(exchange.session === undefined ? {} : { session: exchange.session }),
     ...(walk === undefined ? {} : { walk }),
     ...(report === undefined ? {} : { report }),
   };
 }
 
+/**
+ * Whether Claude Code renews its login when this request is refused.
+ * @implNote It does for what it streams, and not for the probe of the limits a window sends first, which it does not.
+ */
+function mayRenew({ ir }: Request): boolean {
+  return ir?.stream === 1;
+}
+
+/**
+ * What the user is told of a refused login, only in a window, where nothing else tells of it: a program that
+ * reads the answer has the log alone.
+ */
+function refusalToTell({ walker }: Exchange, { notices }: StepAnswer): string | undefined {
+  const refusal = notices.find(({ kind }) => kind === walker.enums.routing.forebay_notice_kind.FOREBAY_NOTICE_LOGIN_REFUSED);
+  return refusal !== undefined && walker.ownService.isReadInWindow() ? `${refusal.text}\n\n` : undefined;
+}
+
 async function stepped(exchange: Exchange, walk?: Handle, report?: Report): Promise<StepAnswer> {
   const answer = await exchange.walker.routing.step({ argument: argumentOf(exchange, walk, report) });
   exchange.walker.writeLog(answer.log);
+  if (answer.has_rest_until === 1) exchange.walker.ownService.rested(exchange.request.model, answer.rest_until!);
+  if (answer.is_login_refused === 1 && mayRenew(exchange.request)) exchange.walker.ownService.refused();
+  exchange.told ??= refusalToTell(exchange, answer);
   return answer;
 }
 
-/** Notes which provider answered the model asked for, once it did. */
+/** Notes which provider answered the model asked for, once one did. */
 function noteServed(exchange: Exchange, answer: StepAnswer, report: Report): void {
   const { FOREBAY_REPORT_RESPONSE, FOREBAY_REPORT_STREAMED } = exchange.walker.enums.routing.forebay_report_kind;
-  if (report.kind === FOREBAY_REPORT_RESPONSE || report.kind === FOREBAY_REPORT_STREAMED) exchange.walker.servedBy.set(exchange.request.model ?? "", answer.provider!);
+  if (typeof answer.provider !== "string") return;
+  if (report.kind === FOREBAY_REPORT_RESPONSE || report.kind === FOREBAY_REPORT_STREAMED) exchange.walker.servedBy.set(exchange.request.model ?? "", answer.provider);
 }
 
 function drawnToken(): bigint {
@@ -86,9 +118,18 @@ function cancelCall(provider: Provider, token: bigint): void {
     .catch(() => undefined);
 }
 
+function lower(request: Record<string, unknown>, most: bigint): void {
+  if (BigInt(request.max_tokens as bigint | number) > most) request.max_tokens = most;
+  const thinking = request.thinking as { has_budget_tokens?: number; budget_tokens?: bigint | number } | null | undefined;
+  if (thinking?.has_budget_tokens === 1 && BigInt(thinking.budget_tokens!) >= BigInt(request.max_tokens as bigint | number)) {
+    request.thinking = { ...thinking, budget_tokens: BigInt(request.max_tokens as bigint | number) / 2n };
+  }
+}
+
 /**
  * The request the provider is handed: the model the step chose and, when the client named no maximum, the model's
- * output limit the step answered, since a format such as Anthropic's requires one.
+ * output limit the step answered, since a format such as Anthropic's requires one. A maximum the client named for a model
+ * of its own is lowered to what the step answers as the most, and a thinking budget to half of that.
  */
 function requestFor(exchange: Exchange, answer: StepAnswer): Record<string, unknown> {
   const request: Record<string, unknown> = { ...exchange.request.ir, model: answer.model! };
@@ -96,6 +137,7 @@ function requestFor(exchange: Exchange, answer: StepAnswer): Record<string, unkn
     request.has_max_tokens = 1;
     request.max_tokens = answer.output;
   }
+  if (answer.has_most_output === 1 && answer.most_output !== undefined) lower(request, answer.most_output);
   return request;
 }
 
@@ -129,6 +171,15 @@ function failureReport(failure: NonNullable<ProviderHandleAnswer["failure"]>, en
 }
 
 /**
+ * Calls the provider step named, unless the user switched it off since the request came.
+ * @implNote A request may have waited for a round or for another target's answer until here.
+ */
+async function calledWhileOn(exchange: Exchange, answer: StepAnswer): Promise<Report | undefined> {
+  if (!(await exchange.walker.switchedOff()).has(answer.provider!)) return called(exchange, answer);
+  return { kind: exchange.walker.enums.routing.forebay_report_kind.FOREBAY_REPORT_THROWN, message: `${answer.provider} was switched off` };
+}
+
+/**
  * Calls the provider step named, one of the providers this walk handed `step`, and answers the report of how it went,
  * or undefined once the client went away.
  */
@@ -137,11 +188,23 @@ function called(exchange: Exchange, answer: StepAnswer): Promise<Report | undefi
   return underToken(exchange, provider, async (token) => answered(exchange, provider, await handled(exchange, provider, requestFor(exchange, answer), token)));
 }
 
+/** The whole answer with the text before its first block. */
+function toldIn(response: unknown, text: string, enums: Enums): unknown {
+  const given = response as { readonly content?: readonly unknown[] };
+  return { ...given, content: [ToldFirst.block(text, enums.anthropic), ...(given.content ?? [])] };
+}
+
+function toldFirst({ told, walker }: Exchange): ToldFirst | undefined {
+  return told === undefined ? undefined : new ToldFirst(told, () => walker.ownService.tellsRefusal(), walker.enums.anthropic);
+}
+
 /** Hands the client what the provider served, a stream to its end and released. */
 async function answered(exchange: Exchange, provider: Provider, served: ProviderHandleAnswer): Promise<Report | undefined> {
   const { enums } = exchange.walker;
   if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_RESPONSE) {
-    const body = await exchange.walker.anthropic.encode_response({ argument: { response: served.response } });
+    const isTold = exchange.told !== undefined && exchange.walker.ownService.tellsRefusal();
+    const response = isTold ? toldIn(served.response, exchange.told!, enums) : served.response;
+    const body = await exchange.walker.anthropic.encode_response({ argument: { response, shares_conversation: 1 } });
     writeBody(exchange.response, body.status, body.headers, body.bytes);
     return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_RESPONSE };
   }
@@ -149,7 +212,9 @@ async function answered(exchange: Exchange, provider: Provider, served: Provider
     exchange.failureBody = served.failure!.body ?? "";
     return failureReport(served.failure!, enums);
   }
-  if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_STREAM) return exchange.relay.relayed(provider, served.stream);
+  if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_STREAM) {
+    return exchange.relay.relayed(provider, served.stream, toldFirst(exchange));
+  }
   return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_THROWN, message: served.message ?? null };
 }
 
@@ -161,6 +226,17 @@ async function rateLimited(exchange: Exchange, answer: StepAnswer): Promise<void
   writeBody(exchange.response, reply.status, reply.headers, reply.body);
 }
 
+const SERVICE_UNAVAILABLE = 503;
+
+/**
+ * Whether C answered a 503 that the same request may end, which it says by leaving out the header against it.
+ * @implNote Its connection is closed, since a provider that is late joins only while nobody is connected to the proxy, which
+ * repeats over one connection would never leave.
+ */
+function mayEndItself({ status, headers }: StepAnswer): boolean {
+  return status === SERVICE_UNAVAILABLE && !headers.some(({ name }) => name === "x-should-retry");
+}
+
 async function replied(exchange: Exchange, answer: StepAnswer): Promise<void> {
   const { response } = exchange;
   if (answer.reply_kind === exchange.walker.enums.routing.forebay_reply_kind.FOREBAY_REPLY_RATE_LIMITED) return rateLimited(exchange, answer);
@@ -168,6 +244,7 @@ async function replied(exchange: Exchange, answer: StepAnswer): Promise<void> {
     writeBody(response, answer.status, answer.headers, exchange.failureBody!);
     return;
   }
+  if (mayEndItself(answer)) response.setHeader("connection", "close");
   const body = await exchange.walker.anthropic.error_envelope({ argument: { reply_kind: answer.reply_kind, message: answer.message! } });
   writeBody(response, answer.status, [...body.headers, ...answer.headers], body.bytes);
 }
@@ -175,6 +252,7 @@ async function replied(exchange: Exchange, answer: StepAnswer): Promise<void> {
 /** Performs one step; answers the report it owes `step`, or undefined when the walk ends here. */
 async function performed(exchange: Exchange, answer: StepAnswer): Promise<Report | undefined> {
   const step = exchange.walker.enums.routing.forebay_step_kind;
+  if (answer.closes_connection === 1) exchange.response.setHeader("connection", "close");
   switch (answer.kind) {
     case step.FOREBAY_STEP_PASS_THROUGH:
       await exchange.walker.passThrough();
@@ -183,10 +261,15 @@ async function performed(exchange: Exchange, answer: StepAnswer): Promise<Report
       await exchange.walker.estimateTokens();
       return undefined;
     case step.FOREBAY_STEP_ANSWER_HERE:
-      await exchange.request.answerHere!(exchange.snapshot.entries);
+      await exchange.request.answerHere!(exchange.snapshot);
       return undefined;
     case step.FOREBAY_STEP_CALL_PROVIDER:
-      return called(exchange, answer);
+      return calledWhileOn(exchange, answer);
+    case step.FOREBAY_STEP_CALL_OWN_SERVICE:
+      return exchange.walker.ownService.asked();
+    case step.FOREBAY_STEP_ANSWER_OWN_SERVICE:
+      await exchange.walker.ownService.answer();
+      return undefined;
     case step.FOREBAY_STEP_REPLY:
       await replied(exchange, answer);
       return undefined;
@@ -199,7 +282,8 @@ async function performed(exchange: Exchange, answer: StepAnswer): Promise<Report
 }
 
 /** What the first step reads: a listing waits for the round it lists, any other for one only when C says so. */
-function firstSnapshot(walker: Walker, request: Request): Promise<Snapshot> {
+async function firstSnapshot(walker: Walker, request: Request): Promise<Snapshot> {
+  walker.catalog.withhold(await walker.switchedOff());
   return request.answerHere === undefined ? walker.catalog.standing() : walker.catalog.current();
 }
 
@@ -219,6 +303,12 @@ export async function walk(walker: Walker, request: Request, response: ServerRes
         answer = await stepped(exchange);
         continue;
       }
+      if (answer.kind === walker.enums.routing.forebay_step_kind.FOREBAY_STEP_ASK_SESSION) {
+        exchange.session = await walker.sessionPlan();
+        answer.walk?.release();
+        answer = await stepped(exchange);
+        continue;
+      }
       const report = await performed(exchange, answer);
       if (report === undefined || answer.walk === undefined) break;
       noteServed(exchange, answer, report);
@@ -229,5 +319,6 @@ export async function walk(walker: Walker, request: Request, response: ServerRes
   } finally {
     answer.walk?.release();
     exchange.relay.release();
+    walker.ownService.release();
   }
 }

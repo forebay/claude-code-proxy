@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Catalog } from "./catalog.js";
+import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import type { OwnMemory } from "./own-memory.js";
+import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
-import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, RouteAnswer, Routing } from "./services.js";
+import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, RouteAnswer, Routing, SessionPlan } from "./services.js";
 import type { ProxySettings } from "./settings.js";
 import { walk, type Request } from "./walk.js";
 import { BodyTooLarge, bodyOf, disconnectSignal, drainedUnread, pairsOf, writeBody } from "./wire.js";
@@ -16,6 +18,9 @@ export interface Proxy {
   readonly limits: LimitsAnswer;
   readonly catalog: Catalog;
   readonly servedBy: Map<string, string>;
+  readonly ownMemory: OwnMemory;
+  readonly sessionPlan: () => Promise<SessionPlan>;
+  readonly switchedOff: () => Promise<ReadonlySet<string>>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
 }
 
@@ -44,19 +49,39 @@ async function answeredArrival(proxy: Proxy, incoming: IncomingMessage, response
   return false;
 }
 
-/** The model id a lookup names, or the raw id when its escapes are malformed, which C then answers as unknown. */
-function modelIdOf(lookup: string): string {
+/** The model id a lookup names, undefined when its escapes are malformed. */
+function modelIdOf(lookup: string): string | undefined {
   try {
     return decodeURIComponent(lookup);
   } catch (error) {
-    if (error instanceof URIError) return lookup;
+    if (error instanceof URIError) return undefined;
     throw error;
   }
 }
 
-async function models(proxy: Proxy, response: ServerResponse, lookup: string | undefined, entries: readonly CatalogModel[]): Promise<void> {
-  if (lookup === undefined) written(response, await proxy.anthropic.model_listing({ argument: { models: entries } }));
-  else written(response, await proxy.anthropic.model_lookup({ argument: { models: entries, id: modelIdOf(lookup) } }));
+/**
+ * The model C's routing would answer a request for `id` with, as a listing tells it; undefined when none would, or the
+ * application's own service, whose models are not known here.
+ */
+async function answeringModel(proxy: Proxy, { slots, catalog, listed }: Snapshot, id: string): Promise<CatalogModel | undefined> {
+  const { chain } = await proxy.routing.resolve({ argument: { profile: proxy.settings.profile, slots, providers: catalog, requested_model: id } });
+  const [first] = chain;
+  if (first === undefined || first.model === null) return undefined;
+  return listed.find((model) => model.id === first.model) ?? { id: first.model, name: first.name! };
+}
+
+/**
+ * Answers a lookup with the model a message naming the same id is answered with, so a client learns what an alias or a
+ * name it knows stands for here; C answers one no slot and no provider has a model for, or a malformed one, as unknown.
+ */
+async function lookedUp(proxy: Proxy, response: ServerResponse, lookup: string, id: string | undefined, snapshot: Snapshot): Promise<void> {
+  const model = id === undefined ? undefined : await answeringModel(proxy, snapshot, id);
+  const argument = model === undefined ? { models: [], id: id ?? lookup } : { models: [model], id: model.id };
+  written(response, await proxy.anthropic.model_lookup({ argument }));
+}
+
+async function listed(proxy: Proxy, response: ServerResponse, models: readonly CatalogModel[]): Promise<void> {
+  written(response, await proxy.anthropic.model_listing({ argument: { models } }));
 }
 
 /** A request the proxy answers itself, unless C sends it upstream as it came. */
@@ -66,7 +91,7 @@ function answeredHere(proxy: Proxy, incoming: IncomingMessage, answerHere: NonNu
 
 /** The request as the walk takes it, one whose body C cannot read answered with the reply of C's decode. */
 async function decoded(proxy: Proxy, incoming: IncomingMessage, body: Buffer, response: ServerResponse, operation: number): Promise<Request> {
-  const answer = await proxy.anthropic.decode_request({ argument: { bytes: body, headers: pairsOf(incoming.headers) } });
+  const answer = await proxy.anthropic.decode_request({ argument: { bytes: body, headers: pairsOf(incoming.headers), shares_conversation: 1 } });
   if (answer.request === undefined) {
     return answeredHere(proxy, incoming, () => envelope(proxy, response, answer.status, answer.reply_kind, answer.message!));
   }
@@ -79,10 +104,19 @@ async function requestOf(proxy: Proxy, { kind: route, model_id }: RouteAnswer, i
   const operations = proxy.enums.routing.forebay_operation;
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MESSAGES) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_MESSAGE);
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_COUNT_TOKENS) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_COUNT_TOKENS);
-  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (entries) => models(proxy, response, undefined, entries));
-  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP) return answeredHere(proxy, incoming, (entries) => models(proxy, response, model_id!, entries));
+  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (snapshot) => listed(proxy, response, snapshot.listed));
+  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP) {
+    const id = modelIdOf(model_id!);
+    return { ...answeredHere(proxy, incoming, (snapshot) => lookedUp(proxy, response, model_id!, id, snapshot)), model: id ?? null };
+  }
   const carriesPrompt = route === kinds.FOREBAY_ANTHROPIC_ROUTE_OTHER_PROMPT;
   return { headers: pairsOf(incoming.headers), model: null, passThrough: !carriesPrompt, operation: carriesPrompt ? operations.FOREBAY_OPERATION_OTHER_PROMPT : operations.FOREBAY_OPERATION_MESSAGE };
+}
+
+/** The models a prompt names that no provider takes, which decide whether it may go to the application's own service. */
+async function promptModels(proxy: Proxy, { operation }: Request, body: Buffer): Promise<readonly string[]> {
+  if (operation !== proxy.enums.routing.forebay_operation.FOREBAY_OPERATION_OTHER_PROMPT || body.length === 0) return [];
+  return (await proxy.anthropic.prompt_models({ argument: { bytes: body } })).models;
 }
 
 async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<void> {
@@ -92,7 +126,9 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const { upstream, placeholderAuthorization } = proxy.settings;
   const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
-  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), estimateTokens };
+  const models = await promptModels(proxy, request, body);
+  const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
+  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, switchedOff: proxy.switchedOff, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
   await walk(walker, request, response, signal);
 }
 

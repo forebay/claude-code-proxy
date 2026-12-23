@@ -59,7 +59,7 @@ function layOutHome(base: string, libraries: Readonly<Record<string, PlacedLibra
     installs: installs.map((install) => ({ manifest: install.manifest, entry_source: install.bundle, settings: install.settings })),
     libraries: [hintedLibrary("runtime", libraries.runtime!), hintedLibrary("forebay-library", libraries.forebay_library!)],
     holder: process.pid,
-    layers: [{ language: LANGUAGE, runtime: "javascript" }],
+    layers: [{ language: LANGUAGE, runtime: "javascript" }, ...(installs.some(({ manifest }) => manifest.language === "c") ? [{ language: "c", runtime: "native" }] : [])],
   };
   return testingService().lay_out_home!({ argument }) as Promise<LaidOutHome>;
 }

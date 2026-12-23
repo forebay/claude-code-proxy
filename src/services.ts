@@ -63,6 +63,39 @@ export interface Report {
   readonly now?: number;
 }
 
+/** One plugin the session was to run, as runtime's `session` tells how it stands and routing's step reads it. */
+export interface PlannedProvider {
+  readonly id: string;
+  readonly is_serving: number;
+  readonly is_awaited: number;
+  readonly is_next_session: number;
+  readonly is_switched_off: number;
+  readonly reason: string;
+}
+
+/** Every provider of the session, or why that cannot be told. */
+export interface SessionPlan {
+  readonly providers: readonly PlannedProvider[];
+  readonly unknown?: string;
+  /** What the user can do about it, as whoever could not tell says. */
+  readonly unknown_fix?: string;
+}
+
+/** What C needs to send a request to the application's own service, its login among the headers. */
+export interface OwnServiceArgument {
+  readonly headers: readonly Pair[];
+  readonly placeholder_authorization: unknown;
+  readonly placeholder_key_headers: readonly string[];
+  readonly now: number;
+  readonly has_rest_until?: number;
+  readonly rest_until?: number;
+  readonly models: readonly string[];
+  readonly has_body: number;
+  readonly refused_at: number;
+  readonly is_refused_login: number;
+  readonly sign_in: string;
+}
+
 export interface StepArgument {
   readonly providers: readonly string[];
   readonly walk?: Handle;
@@ -72,18 +105,20 @@ export interface StepArgument {
   readonly model?: string | null;
   readonly pass_through: number;
   readonly refreshed: number;
-  readonly login_command: unknown;
-  readonly settings_file: unknown;
+  readonly interface_command: unknown;
   readonly report?: Report;
   /** A forebay_operation. */
   readonly operation: number;
   /** The provider that last answered a request for the model in this session. */
   readonly served_by?: string;
+  /** Left out until a step asks for it. */
+  readonly session?: SessionPlan;
+  readonly own_service: OwnServiceArgument;
 }
 
 export interface StepAnswer {
   readonly kind: number;
-  readonly provider?: string;
+  readonly provider?: string | null;
   readonly model?: string;
   readonly reply_kind: number;
   readonly status: number;
@@ -96,6 +131,22 @@ export interface StepAnswer {
   readonly walk?: Handle;
   readonly has_output?: number;
   readonly output?: bigint;
+  /** The most a provider beside the application's own service is asked to write, when `has_most_output` is 1. */
+  readonly has_most_output?: number;
+  readonly most_output?: bigint;
+  /** Until when the application's own service is limited for the model asked for, when `has_rest_until` is 1. */
+  readonly has_rest_until?: number;
+  readonly rest_until?: number;
+  /** 1 once the application's own service refused the login. */
+  readonly is_login_refused?: number;
+  /** 1 for a call in place of a provider that does not run, which joins only while nobody is connected. */
+  readonly closes_connection?: number;
+  readonly notices: readonly { readonly kind: number; readonly text: string }[];
+}
+
+/** Who would answer a request for a model, best first; one whose model is null is the application's own service. */
+export interface ResolveAnswer {
+  readonly chain: readonly { readonly model: string | null; readonly name: string | null }[];
 }
 
 export interface ArrivalAnswer {
@@ -165,6 +216,7 @@ export interface CatalogReadAnswer {
 
 export interface Routing {
   step(input: { argument: StepArgument }): Promise<StepAnswer>;
+  resolve(input: { argument: { profile: RoutingProfile; slots: readonly Slot[]; providers: readonly CatalogProvider[]; requested_model: string } }): Promise<ResolveAnswer>;
   limits(input: Record<string, never>): Promise<LimitsAnswer>;
   pass_through(input: {
     argument: {
@@ -178,7 +230,7 @@ export interface Routing {
   }): Promise<{ target: string; headers: readonly Pair[] }>;
   reply_headers(input: { argument: { headers: readonly Pair[]; rewritten: number } }): Promise<{ headers: readonly Pair[] }>;
   arrival(input: { argument: { path: string; headers: readonly Pair[]; port: number } }): Promise<ArrivalAnswer>;
-  port(input: { argument: { value: unknown; settings_file: unknown; failure?: { in_use: number; detail: string } } }): Promise<{ port: number; address: string }>;
+  port(input: { argument: { value: unknown; interface_command: unknown; failure?: { in_use: number; detail: string } } }): Promise<{ port: number; address: string }>;
   failure(input: { argument: { reason: number; upstream?: unknown; detail: string } }): Promise<FailureAnswer>;
   catalog_open(input: { argument: { now: number; profile: RoutingProfile; settings: unknown } }): Promise<CatalogOpenAnswer>;
   catalog_event(input: { argument: CatalogEventArgument }): Promise<CatalogEventAnswer>;
@@ -223,18 +275,29 @@ export interface RouteAnswer {
   readonly key_headers?: readonly string[];
 }
 
+/** `shares_conversation` is 1, as a conversation here may also go to the application's own service. */
+export interface StreamEncodeArgument {
+  readonly encoder: Handle;
+  readonly events: readonly unknown[];
+  readonly shares_conversation: number;
+}
+
 export interface Anthropic {
   route_request(input: { argument: { method: string; path: string; has_body: number } }): Promise<RouteAnswer>;
-  decode_request(input: { argument: { bytes: Uint8Array; headers: readonly Pair[] } }): Promise<DecodedRequest>;
-  encode_response(input: { argument: { response: unknown } }): Promise<Body>;
+  decode_request(input: { argument: { bytes: Uint8Array; headers: readonly Pair[]; shares_conversation: number } }): Promise<DecodedRequest>;
+  encode_response(input: { argument: { response: unknown; shares_conversation: number } }): Promise<Body>;
   stream_encoder_open(input: Record<string, never>): Promise<Handle>;
-  stream_encode(input: { argument: { encoder: Handle; events: readonly unknown[] } }): Promise<Body>;
-  stream_encode_finish(input: { argument: { encoder: Handle; events: readonly unknown[] } }): Promise<Body>;
+  stream_encode(input: { argument: StreamEncodeArgument }): Promise<Body>;
+  stream_encode_finish(input: { argument: StreamEncodeArgument }): Promise<Body>;
   error_envelope(input: { argument: { reply_kind: number; message: string } }): Promise<Body>;
   model_listing(input: { argument: { models: readonly CatalogModel[] } }): Promise<Body>;
   model_lookup(input: { argument: { models: readonly CatalogModel[]; id: string } }): Promise<Body>;
   rate_limit_reply(input: { argument: RateLimitArgument }): Promise<Reply>;
   estimate_tokens(input: { argument: { bytes: Uint8Array } }): Promise<Body>;
+  reset_time(input: { argument: { headers: readonly Pair[]; now: number } }): Promise<{ has_reset_at: number; reset_at: number }>;
+  /** The body as the application's own service takes it, `bytes` only when `is_cut` is 1. */
+  own_service_body(input: { argument: { bytes: Uint8Array } }): Promise<{ is_cut: number; bytes: Uint8Array }>;
+  prompt_models(input: { argument: { bytes: Uint8Array } }): Promise<{ models: readonly string[] }>;
 }
 
 export interface ProviderHandleAnswer {
@@ -266,7 +329,13 @@ export interface Provider {
 
 export interface Config {
   get_tree(input: { key: string }): Promise<unknown>;
-  settings_file(input: Record<string, never>): Promise<{ path: string } | symbol>;
+}
+
+/** runtime's `session`, one of the plugin's scope. */
+export interface Session {
+  providers_of(input: { argument: { service: string } }): Promise<{ plugins: readonly PlannedProvider[] }>;
+  /** The plugins the user switched off, as the settings last said while `unread` says why they cannot be read. */
+  switched_off(input: Record<string, never>): Promise<{ ids: readonly string[]; unread?: string | null }>;
 }
 
 export interface Log {
@@ -279,7 +348,8 @@ export interface Log {
  */
 export const ROUTING_ENUM_NAMES = {
   forebay_arrival_kind: ["FOREBAY_ARRIVAL_HEALTH", "FOREBAY_ARRIVAL_REFUSE"],
-  forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE"],
+  forebay_notice_kind: ["FOREBAY_NOTICE_LOGIN_REFUSED"],
+  forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION", "FOREBAY_STEP_CALL_OWN_SERVICE", "FOREBAY_STEP_ANSWER_OWN_SERVICE"],
   forebay_operation: ["FOREBAY_OPERATION_MESSAGE", "FOREBAY_OPERATION_COUNT_TOKENS", "FOREBAY_OPERATION_OTHER_PROMPT", "FOREBAY_OPERATION_ANSWERED_HERE"],
   forebay_report_kind: ["FOREBAY_REPORT_RESPONSE", "FOREBAY_REPORT_STREAMED", "FOREBAY_REPORT_STREAM_FAILED", "FOREBAY_REPORT_THROWN", "FOREBAY_REPORT_FAILURE"],
   forebay_reply_kind: ["FOREBAY_REPLY_PROVIDER_FAILURE", "FOREBAY_REPLY_RATE_LIMITED"],
@@ -295,7 +365,8 @@ export type RoutingEnums = RequiredEnums<typeof ROUTING_ENUM_NAMES>;
 
 export const ANTHROPIC_ENUM_NAMES = {
   forebay_anthropic_route_kind: ["FOREBAY_ANTHROPIC_ROUTE_MESSAGES", "FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST", "FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP", "FOREBAY_ANTHROPIC_ROUTE_COUNT_TOKENS", "FOREBAY_ANTHROPIC_ROUTE_OTHER_PROMPT"],
-  forebay_ir_event_kind: ["FOREBAY_IR_EVENT_ERROR"],
+  forebay_ir_event_kind: ["FOREBAY_IR_EVENT_MESSAGE_START", "FOREBAY_IR_EVENT_CONTENT_BLOCK_START", "FOREBAY_IR_EVENT_TEXT_DELTA", "FOREBAY_IR_EVENT_CONTENT_BLOCK_STOP", "FOREBAY_IR_EVENT_ERROR"],
+  forebay_ir_block_kind: ["FOREBAY_IR_BLOCK_TEXT"],
 } as const;
 
 export type AnthropicEnums = RequiredEnums<typeof ANTHROPIC_ENUM_NAMES>;
