@@ -189,8 +189,8 @@ async function handled(exchange: Exchange, provider: Provider, request: Record<s
 }
 
 function failureReport(failure: NonNullable<ProviderHandleAnswer["failure"]>, enums: Enums): Report {
-  const { status, headers, has_retry_after, retry_after_milliseconds } = failure;
-  const given = Object.entries({ headers, has_retry_after, retry_after_milliseconds }).filter(([, value]) => value !== undefined);
+  const { status, headers, has_retry_after, retry_after_milliseconds, body } = failure;
+  const given = Object.entries({ headers, has_retry_after, retry_after_milliseconds, message: body ?? undefined }).filter(([, value]) => value !== undefined);
   return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_FAILURE, status, now: Date.now(), ...Object.fromEntries(given) };
 }
 

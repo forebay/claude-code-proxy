@@ -1350,12 +1350,21 @@ describe("a provider that cannot serve its model", () => {
     expect(await sent(port, { path: "/v1/messages", body: MESSAGES })).toMatchObject({ status: Number(status), body: '{"failed":"alpha"}' });
   }, RUN_BOUND);
 
-  it.each(["401", "403"])("never has Claude Code take the user's own login for refused at a %s with no target left", async (status) => {
+  it("never has Claude Code take the user's own login for refused at a 401 with no target left", async () => {
     const port = await freePort();
-    await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", status)]);
+    await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "401")]);
     const refused = await sent(port, { path: "/v1/messages", headers: LOGIN, body: MESSAGES });
-    expectRefused(refused, `alpha answered ${status} for ${MODEL}, so its key is refused`);
+    expectRefused(refused, `alpha answered 401 for ${MODEL}, so its key is refused`);
     expect(refused.body).toContain("set a new key in the interface, which claude-code-loader opens");
+  }, RUN_BOUND);
+
+  it("says at a 403 with no target left that the request was refused, and why in the vendor's words", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "refuses-the-region")]);
+    const refused = await sent(port, { path: "/v1/messages", headers: LOGIN, body: MESSAGES });
+    expectRefused(refused, `alpha refused the request for ${MODEL} with 403`);
+    expect(refused.body).toContain("It said: not in your region");
+    expect(refused.body).not.toContain("key");
   }, RUN_BOUND);
 
   it("tells every window once that its key is refused, and again after it was taken meanwhile", async () => {
@@ -1368,8 +1377,10 @@ describe("a provider that cannot serve its model", () => {
     expect([await ask("one"), await ask("one"), await ask("two"), await ask("two")]).toEqual(["beta, told", "beta", "beta, told", "beta"]);
     probe(run).turn("stream");
     expect(await ask("one")).toBe("alpha");
-    probe(run).turn("403");
+    probe(run).turn("401");
     expect([await ask("one"), await ask("one")]).toEqual(["beta, told", "beta"]);
+    probe(run).turn("403");
+    expect(await ask("three")).toBe("beta");
   }, RUN_BOUND);
 
   it("is asked for its models anew once it says one went, and the next prompt goes to what is offered then", async () => {

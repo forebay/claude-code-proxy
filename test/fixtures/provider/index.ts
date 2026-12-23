@@ -97,6 +97,7 @@ function handled(mode: string, name: string, request: { model: string }, token: 
     ];
     return { kind: FAILURE, failure: { status: 429, headers, body: `{"limited":"${name}"}` } };
   }
+  if (mode === "refuses-the-region") return { kind: FAILURE, failure: { status: 403, headers: [], body: '{"error":{"message":"not in your region"}}' } };
   if (/^\d{3}$/.test(mode)) return { kind: FAILURE, failure: { status: Number(mode), headers: [], body: `{"failed":"${name}"}` } };
   if (mode === "stream") return stream(streamed(request.model, `streamed by ${name}`), undefined);
   if (mode === "stream-fails-first") return stream([], `${name} broke before its first event`);
