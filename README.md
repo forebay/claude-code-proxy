@@ -49,7 +49,8 @@ capability by id through its context, and reads its settings and writes its log 
   listen is refused with `routing.port`'s own refusal, which the run publishes as the plugin's refusal.
 - `src/serve.ts`: one request: `routing.arrival`, then `anthropic.route_request` with whether a body came; what the
   proxy answers itself, unless C sends it upstream, is a listing or lookup of models, from the catalog's entries through
-  `anthropic.model_listing` or `model_lookup`, and a body C cannot read, with the reply of its decode; a
+  `anthropic.model_listing` or `model_lookup`, a lookup answering the model `routing.resolve` gives a message of that id,
+  so `/v1/models/sonnet` tells what answers `sonnet` here, and a body C cannot read, with the reply of its decode; a
   messages body and a count of tokens are decoded by `anthropic.decode_request`, and every other request is walked by
   the operation of its route: another prompt, such as a batch, or a pass-through, with the key headers the route names.
 - `src/walk.ts`: the loop, `routing.step` until it answers done, performing each step and reporting how it went.
@@ -60,28 +61,34 @@ capability by id through its context, and reads its settings and writes its log 
   C names when it fails after bytes went out; the stream is freed through the provider's `release_stream` when it
   offers one, a client going away included.
 - `src/pass-through.ts`: `routing.pass_through` and `reply_headers`, and `routing.failure` for an unreachable upstream.
+- `src/own-service.ts`: a model set to the user's own login. It sends the bytes `anthropic.own_service_body` answers, hands a
+  good answer on as it comes, and holds a failed one back, its body unread, until C says who answers instead.
 - `src/catalog.ts`: the providers' models, kept by forebay-library's catalog object, which holds the rounds and the
   models; it reports each event through `routing.catalog_event`, performs the asks and sets the timers C names, parks
   each request that waits on the round C names, and reads the entries through `routing.catalog_read`. A listing waits for
   an open round; any other request reads the catalog as it stands and waits only when a step answers refresh models.
   An answer refused on its way into C, or by it, counts as failed, so the provider is asked again after the usual pause.
   It reports a provider that joins or leaves at once, so one that comes and goes between two requests counts too.
-- `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`, and the settings file C names to the
-  user from its `settings_file`.
+- `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`.
 - `src/zone.ts`: the machine's zone offset and short name at an instant, from `Intl`, which C names a reset in.
 
 ## What reaches the upstream
 
-A request that carries a prompt reaches it only while the user mapped no model and this session had no provider. The
-decision is `routing.step`'s, over the slots `catalog_read` answers; whoever wants Anthropic's own models beside others
-uses the provider for them.
+A request that carries a prompt reaches it only for a model the user set to their own login, below, or while the user
+mapped no model and this session was to run no provider. The decision is `routing.step`'s, over the slots `catalog_read` answers and, before anything goes upstream or
+is refused, over what runtime's `session` tells of every enabled `forebay.provider`.
 
 | the provider that would serve the model | nothing mapped | the model, or any other, mapped |
 | --- | --- | --- |
 | runs | served by it | served by the slot's, or by the default |
 | has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet", and 10 s after it was first asked "has not answered" | the same, naming it |
 | ran in this session and left | 503 "is not running", naming it | the same |
-| was never offered in this session | the upstream | 503 "is not running", naming it |
+| was to run and is starting, late, paused or not reached yet | 503 "is not there yet", naming it and the reason the window was told | the same |
+| was to run and was given up, could not start or was left out | 503 "is not running", naming it and the reason | the same |
+| runs, but the user switched it off | 503 "is switched off", naming it and how to go on | the same, or the next target |
+| was enabled after the session began | the upstream | 503 naming it and what to do |
+| was never to run in this session | the upstream | 503 "is not running", naming it |
+| cannot be told, as the session's records cannot be read | 503 saying so | the same |
 
 A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
 the log says; a batch and any other prompt is a 400 but in that one case, and so is every other request that came with a
@@ -90,15 +97,55 @@ one case `/v1/models`, a lookup and a body C cannot read go upstream too, as wit
 doubled slash and an escaped path are the same request as `/v1/messages`.
 
 Claude Code repeats a 503 for over a minute without showing it, so each carries `x-should-retry: false` but "has not
-answered yet", which another try may end.
+answered yet" and "is not there yet", which another try may end. Those two close the connection, since a provider that
+is late joins only while nobody is connected to the proxy.
 
-The host tells a plugin nothing of the plugins it was to run beside it, so one that is enabled and did not start, or is
-still to start, looks like one never offered. Through `spisor-host` no request meets that: it starts Claude Code only
-once every enabled plugin runs, and refuses otherwise.
+A session keeps the providers it began with until its last window closes. **One switched off meanwhile gets no
+prompt from that moment**, from any window. A model only it serves is a 503 that names it, so no prompt and no earlier turn
+goes to Anthropic for it. Before each request, and again right before a provider is called, the proxy asks runtime's
+`session` which are off, which reads the loader's settings files and nothing else. An answer that is running ends as it is,
+and one switched on again serves the next request. Settings that cannot be read, as while an editor writes them, leave every
+provider as it was, and the log says so once. A provider counts as the plugin whose id it gives as its name. One enabled
+since takes no conversation away from Anthropic in the
+middle of it, and joins the next session. The reason a provider is missing can hold paths and a plugin's own words, so it goes
+to Claude Code's screen and the log alone, never upstream.
 
 Of two providers that offer a model the user mapped to neither, the first in order serves it, but until it has answered
 which models it serves the other does. The log says once when a model moves (`alpha served ..., which beta served
 before`); a slot in the model map keeps it at one.
+
+## The user's own login
+
+`{"ownLogin": true}` in a slot of `routing.modelMap` sends its model to `upstream` on the login Claude Code sent, alone or in an order
+with providers: `"opus": [{"ownLogin": true}, {"provider": "groq", "model": "llama-3.1-70b"}]`. The request goes out as it
+came and the answer comes back as it came, compressed ones and streams included; the login is in no log and no file.
+
+- The next target answers when the service answers 402, 403, 429, 502, 503, 504 or 529 or cannot be reached, always before a byte went
+  to Claude Code. With none left Claude Code gets the service's own answer. An error inside a stream that began with a 200
+  goes through as it came, since seeing it would need the body read.
+- **A 401 is Claude Code's first**, which renews its login and asks again. It does so for what it streams, so only that counts,
+  and not the probe of its limits a window begins with. Refused again, or within a minute of another login's refusal in
+  the same window, as a renewed one that is refused too, the next target answers, and the first answer that comes in a window
+  then begins with a line that says to sign in again. Refusals are kept per login, so windows with different logins do not
+  mix, the line comes once in every window the refused login is used in, and a window is told by the session Claude Code names in `x-claude-code-session-id`. Only a window gets the
+  line, which Claude Code tells by its user agent (`src/user-window.ts`); `claude -p`, the SDK, a subagent, a summary and a
+  structured answer have the log alone. The line is cut out of the conversation before any model reads it. The login is
+  asked at every request all the same, so a new one takes over by itself.
+- After a 429 to a message the login is passed over for that model until the reset the answer named, while another target
+  runs. `src/own-memory.ts` keeps the time in memory, for the login too: it is told from another by a digest under a key
+  drawn at each start, so nothing of the login is kept. A limit on counting tokens holds no message back.
+- When every target is limited, Claude Code is told the first reset, at which one of them answers again.
+- **A provider before the login that is late** joins only while nobody is connected, so an answer in its place ends the connection.
+  One request right after another still leaves it no gap, and the login answers meanwhile; the launch says so.
+- A model the user set to nothing goes there only when the login comes first in the first filled slot.
+- Counting tokens and a lookup go the way of the model; a batch when every model in it is set to the login.
+- Without a login, that is with the placeholder or none, such a model is a 503 that says to sign in, unless another target runs.
+- **One change is made to a request**: thinking another provider wrote is cut out, since Anthropic answers a thinking block it did
+  not sign with a 400 (read on 2026-12-23 under `https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting`).
+  A provider's thinking therefore reaches Claude Code with a marked signature, and Anthropic's own never reaches a provider.
+  A batch is not looked into, so marked thinking in one reaches the service, which refuses it. Claude Code sends no batches.
+- Of an answer with several `set-cookie` headers one is handed on, and a header of the request with letters outside ASCII
+  arrives encoded twice. Claude Code sends and reads neither.
 
 ## What goes past the proxy
 
@@ -128,17 +175,26 @@ Read on 2026-12-22 under `https://code.claude.com/docs/en/`: [1] `data-usage`, [
 
 `plugin.json`'s `config.defaults` hold `upstream`, `proxy.port` (34567) and the placeholder credential
 `proxy.placeholderAuthorization`, and the routing profile under `routing`: the tier source provider, tier order and
-fallback, the tier pattern, the native model pattern, the default limits and the login command the no-model reply
-names. A stored model map goes under `routing.modelMap`, each slot a list of `{provider, model}`. `settings` declares
+fallback, the tier pattern, the native model pattern, the default limits and the command the no-model reply
+names. A stored model map goes under `routing.modelMap`, each slot a list of `{provider, model}` or `{ownLogin: true}`. `settings` declares
 each of those defaults by its dotted key, with its type, its layer (portable) and its label, which is what
-spisor-interface lists as the proxy's settings.
+spisor-interface lists as the proxy's settings, those marked `advanced` below the port, the one its users may need.
 
 The proxy owns its placeholder. `frontDoor.placeholderAuthorization` names that setting, and spisor-host's runtime
 reads it when the proxy serves as Claude Code's front door, handing Claude Code the token after the loader standard's
 `authorizationPrefix` as `ANTHROPIC_AUTH_TOKEN`; so the value the proxy drops on a pass-through and the value Claude
 Code sends are one setting. `frontDoor.modelMap` names `routing.modelMap` the same way: the runtime hands Claude Code
 each stored slot's first model under the model variables the loader standard declares, so the models Claude Code
-offers are the ones the user mapped, and a user who stored no map is handed none.
+offers are the ones the user mapped, and a user who stored no map is handed none. A slot that holds the own login is handed
+none either, so Claude Code asks for its own model, the only one that login answers.
+
+**A size no provider stated is left out of the listing**, `max_input_tokens` and `max_tokens` alike, never filled in with
+one that looks like the model's own: what to assume is the loader's to decide, and spisor-host's launch, which reads
+the listing, takes a missing window as unknown. `routing.defaultContext` is 0 for that reason; a user who sets it has it
+listed for every such model. `routing.defaultOutput` is only what a provider is sent for a request naming no maximum.
+Claude Code itself reads no size from a listing: it asks for one only with
+`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`, and keeps the ids and names alone (observed with 2.1.355). Told nothing
+of the window by a launch, it assumes 1,000,000 tokens for a model it does not know.
 
 ## Testing
 
