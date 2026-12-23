@@ -1,0 +1,198 @@
+import { end } from "../ended.js";
+
+interface SettingAnswer {
+  readonly value: { readonly kind: number; readonly text: string | null };
+}
+
+interface Config {
+  get(input: { readonly key: string }): Promise<SettingAnswer | symbol>;
+}
+
+interface Context {
+  service(id: string): unknown;
+  capability(id: string): unknown;
+  provide(capability: unknown, implementation: object): void;
+  readonly services: { get(service: unknown): unknown; register(service: unknown, object: object): unknown };
+}
+
+/**
+ * A stream the test provider answers: its call's token, its events, how it ends, how long its last `next` waits or that
+ * it waits until its token is cancelled, how long each earlier one does, and whether one runs.
+ */
+interface Stream {
+  readonly token: bigint;
+  readonly hangs: boolean;
+  readonly eventMilliseconds: number;
+  readonly events: object[];
+  readonly failure: string | undefined;
+  readonly hangMilliseconds: number;
+  reading: boolean;
+}
+
+/** What the test reads of the provider through the service it registers, and `end`, after which the proxy finds it gone. */
+interface Probe {
+  end(): void;
+  released: number;
+  releasedWhileReading: number;
+  asks: number;
+  cancelled: number;
+  readonly handledTokens: bigint[];
+  readonly cancelledTokens: bigint[];
+  readonly handledMaxTokens: (bigint | number | null)[];
+}
+
+const TEXT = 1;
+const RESPONSE = 1;
+const FAILURE = 2;
+const STREAM = 3;
+const EVENT = 1;
+const END = 2;
+const STREAM_FAILED = 3;
+const THROWN = 4;
+const HANG_BOUND_MILLISECONDS = 10_000;
+
+async function optionalText(config: Config, key: string): Promise<string | undefined> {
+  const answer = await config.get({ key });
+  return typeof answer === "symbol" || answer.value.kind !== TEXT || answer.value.text === null ? undefined : answer.value.text;
+}
+
+async function text(config: Config, key: string): Promise<string> {
+  const value = await optionalText(config, key);
+  if (value === undefined) throw new Error(`the test provider's setting ${key} holds no text`);
+  return value;
+}
+
+function waited(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function streamed(model: string, text: string): object[] {
+  return [
+    { kind: 1, id: "msg_test", model, role: "assistant" },
+    { kind: 2, index: 0, block_kind: 1 },
+    { kind: 3, index: 0, text },
+    { kind: 7, index: 0 },
+    { kind: 8, stop_reason: "end_turn" },
+    { kind: 9 },
+  ];
+}
+
+function stream(events: object[], failure: string | undefined, more: Partial<Stream> = {}): object {
+  return { kind: STREAM, stream: { token: 0n, hangs: false, eventMilliseconds: 0, events, failure, hangMilliseconds: 0, reading: false, ...more } satisfies Stream };
+}
+
+function handled(mode: string, name: string, request: { model: string }, token: bigint): object {
+  if (mode === "plain") {
+    return { kind: RESPONSE, response: { id: "msg_test", model: request.model, stop_reason: "end_turn", content: [{ kind: 1, text: `served by ${name}` }] } };
+  }
+  if (mode === "rate-limited") {
+    const headers = [
+      { name: "content-type", value: "application/json" },
+      { name: "retry-after", value: "120" },
+      { name: "x-upstream", value: name },
+    ];
+    return { kind: FAILURE, failure: { status: 429, headers, body: `{"limited":"${name}"}` } };
+  }
+  if (mode === "stream") return stream(streamed(request.model, `streamed by ${name}`), undefined);
+  if (mode === "stream-fails-first") return stream([], `${name} broke before its first event`);
+  if (mode === "hang") return stream(streamed(request.model, "first").slice(0, 3), undefined, { hangMilliseconds: 500 });
+  if (mode === "hang-next") return stream(streamed(request.model, "first").slice(0, 3), undefined, { token, hangs: true });
+  if (mode === "hang-first-next") return stream([], undefined, { token, hangs: true });
+  if (mode === "endless") return stream(Array.from({ length: 1_000 }, () => ({ kind: 3, index: 0, text: "on" })), undefined, { token, eventMilliseconds: 20 });
+  return stream(streamed(request.model, "partial").slice(0, 3), `${name} broke mid stream`);
+}
+
+/**
+ * Waits until `cancel` names `token`, answering whether it did.
+ * @implNote The wait is bounded, as a provider bounds its upstream wait, so a consumer that never cancels cannot hang
+ * the host's stop.
+ */
+async function cancelledWhile(waiting: Map<bigint, () => void>, token: bigint): Promise<boolean> {
+  const cancelled = await new Promise<boolean>((resolve) => {
+    const bound = setTimeout(() => resolve(false), HANG_BOUND_MILLISECONDS);
+    waiting.set(token, () => {
+      clearTimeout(bound);
+      resolve(true);
+    });
+  });
+  waiting.delete(token);
+  return cancelled;
+}
+
+async function hungUntilCancelled(waiting: Map<bigint, () => void>, token: bigint, name: string): Promise<object> {
+  const cancelled = await cancelledWhile(waiting, token);
+  return { kind: THROWN, message: cancelled ? `${name} was cancelled` : `${name} was never cancelled` };
+}
+
+/** @implNote A hanging stream's last `next` settles on its own after its wait, as a provider bounds its upstream wait. */
+async function next(waiting: Map<bigint, () => void>, stream: Stream): Promise<object> {
+  const event = stream.events.shift();
+  if (event !== undefined) {
+    if (stream.eventMilliseconds > 0) await waited(stream.eventMilliseconds);
+    return { kind: EVENT, event };
+  }
+  stream.reading = true;
+  if (stream.hangs) {
+    const cancelled = await cancelledWhile(waiting, stream.token);
+    stream.reading = false;
+    return { kind: STREAM_FAILED, failure: cancelled ? "the stream was cancelled" : "the stream was never cancelled" };
+  }
+  await waited(stream.hangMilliseconds);
+  stream.reading = false;
+  return stream.failure === undefined ? { kind: END } : { kind: STREAM_FAILED, failure: stream.failure };
+}
+
+export default {
+  async activate(context: Context): Promise<void> {
+    const config = context.services.get(context.service("weivel.config")) as Config;
+    const mode = await text(config, "mode");
+    const name = await text(config, "name");
+    const model = await text(config, "model");
+    const modelsDelay = Number(await optionalText(config, "modelsDelay"));
+    const emptyUntilAsk = Number(await optionalText(config, "emptyUntilAsk"));
+    const activateDelay = Number(await optionalText(config, "activateDelay"));
+    const firstAskDelay = Number(await optionalText(config, "firstAskDelay"));
+    const firstAskModel = (await optionalText(config, "firstAskModel")) ?? model;
+    const output = await optionalText(config, "output");
+    const limits = output === undefined ? {} : { has_output: 1, output: Number(output) };
+    const probe: Probe = { end: () => end(implementation), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [] };
+    const waiting = new Map<bigint, () => void>();
+    let asks = 0;
+    context.services.register(context.service(`${name}:probe`), probe);
+    if (activateDelay > 0) await waited(activateDelay);
+    const implementation = {
+      async models() {
+        asks += 1;
+        probe.asks = asks;
+        const first = asks === 1;
+        if (mode === "models-refused") throw new Error(`${name}\u0000broke`);
+        const delay = first && firstAskDelay > 0 ? firstAskDelay : modelsDelay;
+        if (delay > 0) await waited(delay);
+        const id = first ? firstAskModel : model;
+        const models = asks < emptyUntilAsk ? [] : [{ id, name: id, ...limits }];
+        return { provider: { provider: name, models, has_ranking: 0, default_model: model } };
+      },
+      async handle(input: { argument: { request: { model: string; has_max_tokens?: number; max_tokens?: bigint | number }; token: bigint } }) {
+        const { request, token } = input.argument;
+        probe.handledTokens.push(token);
+        probe.handledMaxTokens.push(request.has_max_tokens === 1 ? request.max_tokens ?? null : null);
+        if (mode === "hang-handle") return hungUntilCancelled(waiting, token, name);
+        return handled(mode, name, request, token);
+      },
+      next(input: { stream: Stream }) {
+        return next(waiting, input.stream);
+      },
+      async cancel(input: { argument: { token: bigint } }) {
+        const { token } = input.argument;
+        probe.cancelled += 1;
+        probe.cancelledTokens.push(token);
+        waiting.get(token)?.();
+      },
+      release_stream(input: { stream: Stream }) {
+        probe.released += 1;
+        if (input.stream.reading) probe.releasedWhileReading += 1;
+      },
+    };
+    context.provide(context.capability("forebay.provider"), implementation);
+  },
+};

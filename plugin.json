@@ -1,28 +1,74 @@
 {
-  "$schema": "https://intisy-ai.github.io/api/schema/plugin.schema.json",
-  "id": "claude-code-proxy",
   "api": 1,
-  "entry": "dist/front-door-plugin.js",
+  "importName": "claude-code-proxy",
+  "id": "claude-code-proxy",
+  "version": "3.0.0",
+  "language": "typescript",
+  "entry": "dist/plugin.js",
+  "bundle": {
+    "entry": "src/plugin.ts"
+  },
   "displayName": "Claude Code proxy",
-  "capabilities": [
-    "front-door"
+  "capabilities": {
+    "provides": [],
+    "consumes": ["forebay.provider"]
+  },
+  "services": {
+    "consumes": ["routing", "anthropic", "weivel.config", "weivel.log"]
+  },
+  "config": {
+    "defaults": {
+      "upstream": "https://api.anthropic.com",
+      "proxy": {
+        "port": 34567,
+        "placeholderAuthorization": "Bearer sk-ant-loader-proxy"
+      },
+      "routing": {
+        "tierSourceProvider": "claude-code-provider",
+        "tierOrder": ["opus", "sonnet", "haiku", "fable"],
+        "tierFallback": ["opus", "sonnet", "haiku"],
+        "tierRegex": "^claude-([a-z]+)-\\d",
+        "nativeModelPattern": "^claude-",
+        "defaultContext": 200000,
+        "defaultOutput": 64000,
+        "loginCommand": "spisor-host action claude-code-loader"
+      }
+    }
+  },
+  "settings": {
+    "upstream": {"type": "text", "layer": "portable", "label": "Upstream URL"},
+    "proxy.port": {"type": "number", "layer": "portable", "label": "Port the proxy listens on"},
+    "proxy.placeholderAuthorization": {"type": "text", "layer": "portable", "label": "Placeholder authorization Claude Code is handed"},
+    "routing.tierSourceProvider": {"type": "text", "layer": "portable", "label": "Provider whose models name the tiers"},
+    "routing.tierOrder": {"type": "list", "layer": "portable", "label": "Tier order"},
+    "routing.tierFallback": {"type": "list", "layer": "portable", "label": "Tier fallback order"},
+    "routing.tierRegex": {"type": "text", "layer": "portable", "label": "Pattern reading a model's tier"},
+    "routing.nativeModelPattern": {"type": "text", "layer": "portable", "label": "Pattern of models the upstream serves"},
+    "routing.defaultContext": {"type": "number", "layer": "portable", "label": "Default context window"},
+    "routing.defaultOutput": {"type": "number", "layer": "portable", "label": "Default output limit"},
+    "routing.loginCommand": {"type": "text", "layer": "portable", "label": "Login command named in a refusal"},
+    "routing.modelMap": {
+      "type": "structured",
+      "layer": "portable",
+      "label": "Model map: each tier's chain of providers and models",
+      "shape": {"record": {"list": {"fields": {"provider": "non-empty-text", "model": "non-empty-text", "name": "text"}, "required": ["provider", "model"]}}}
+    }
+  },
+  "frontDoor": {
+    "placeholderAuthorization": "setting:proxy.placeholderAuthorization",
+    "modelMap": "setting:routing.modelMap"
+  },
+  "access": [
+    { "kind": "port", "target": "setting:proxy.port", "mode": "listen", "why": "Claude Code sends its requests to the proxy here" },
+    { "kind": "network", "target": "setting:upstream", "mode": "connect", "why": "a request no provider serves passes through to the upstream" }
   ],
   "publish": {
-    "scopedOnly": true,
-    "jarModule": [
-      "claude-code-proxy-plugin"
-    ],
-    "jarPretest": true
+    "scopedOnly": true
   },
   "repo": {
     "role": "Anthropic and Claude Code proxy layer",
     "category": "app-proxy",
-    "domains": [
-      "claude",
-      "anthropic"
-    ],
-    "tech": [
-      "typescript"
-    ]
+    "domains": ["claude", "anthropic"],
+    "tech": ["typescript"]
   }
 }

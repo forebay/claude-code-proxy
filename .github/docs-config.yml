@@ -1,5 +1,5 @@
 kind: generic
-description: The Claude/Anthropic proxy layer (anthropicProfile) on top of the generic basekit proxy engine
+description: The Claude Code proxy, a weivel plugin that asks forebay-library for every decision
 badges:
   - npm-version
   - npm-downloads
