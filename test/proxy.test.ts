@@ -1125,6 +1125,21 @@ function limitedUntil(milliseconds: number): (response: ServerResponse) => void 
   };
 }
 
+/** What a window of Claude Code sends for a prompt, with the line it is told of a refused login once. */
+const WINDOW = { ...LOGIN, "user-agent": "claude-cli/2.1.355 (external, cli)", "x-claude-code-session-id": "one" };
+const TALK = JSON.stringify({ model: OPUS, max_tokens: 16, stream: true, tools: [{ name: "Read", input_schema: { type: "object" } }], messages: [{ role: "user", content: "hi" }] });
+const REFUSED_LINE = "forebay: Your own login was refused, so another model answers until you sign in again: type /login.";
+
+function refusing(...logins: string[]): (response: ServerResponse) => void {
+  return (response) => void response.writeHead(logins.includes(response.req.headers.authorization ?? "") ? 401 : 200, { "x-own": "yes" }).end("{}");
+}
+
+/** Who answered a window's prompt, and whether the answer began with the line. */
+function answeredBy({ status, headers, body }: Answer): string {
+  const who = status === 200 && headers["x-own"] !== "yes" ? "alpha" : `own ${status}`;
+  return body.includes(REFUSED_LINE) ? `${who}, told` : who;
+}
+
 function served(answer: Answer): string {
   return answer.status === 200 ? JSON.parse(answer.body).content?.[0]?.text ?? "the upstream" : `${answer.status}`;
 }
@@ -1177,38 +1192,59 @@ describe("a model set to the user's own login", () => {
 
   it("hands Claude Code the first refusal of a login to renew it, then falls over and tells the user once", async () => {
     const { port } = await ownFirst(undefined, "stream");
-    const talk = JSON.stringify({ model: OPUS, max_tokens: 16, stream: true, tools: [{ name: "Read", input_schema: { type: "object" } }], messages: [{ role: "user", content: "hi" }] });
-    const window = { ...LOGIN, "user-agent": "claude-cli/2.1.355 (external, cli)" };
-    const ask = (authorization: string, body = talk, headers: Record<string, string> = {}): Promise<Answer> => sent(port, { path: "/v1/messages", headers: { ...window, ...headers, authorization }, body });
-    const said = "forebay: Your own login was refused, so another model answers until you sign in again: type /login.";
+    const ask = (authorization: string, body = TALK, headers: Record<string, string> = {}): Promise<Answer> => sent(port, { path: "/v1/messages", headers: { ...WINDOW, ...headers, authorization }, body });
     upstream.answersWith((response) => void response.writeHead(401, { "x-own": "yes" }).end("{}"));
 
     expect((await ask("Bearer ended", JSON.stringify({ model: OPUS, max_tokens: 1, messages: [{ role: "user", content: "quota" }] }))).status).toBe(401);
     expect(await ask("Bearer ended")).toMatchObject({ status: 401, headers: { "x-own": "yes" } });
     const unread = [
-      await ask("Bearer ended", JSON.stringify({ ...JSON.parse(talk), tools: [] })),
-      await ask("Bearer ended", JSON.stringify({ ...JSON.parse(talk), output_config: { format: { type: "json_schema", schema: {} } } })),
-      await ask("Bearer ended", talk, { "user-agent": "claude-cli/2.1.355 (external, sdk-cli)" }),
-      await ask("Bearer ended", talk, { "user-agent": "claude-cli/2.1.355 (external, sdk-ts, agent-sdk/0.2.1)" }),
-      await ask("Bearer ended", talk, { "x-claude-code-agent-id": "a1" }),
-      await ask("Bearer ended", talk, { "x-claude-code-compaction": "auto" }),
+      await ask("Bearer ended", JSON.stringify({ ...JSON.parse(TALK), tools: [] })),
+      await ask("Bearer ended", JSON.stringify({ ...JSON.parse(TALK), output_config: { format: { type: "json_schema", schema: {} } } })),
+      await ask("Bearer ended", TALK, { "user-agent": "claude-cli/2.1.355 (external, sdk-cli)" }),
+      await ask("Bearer ended", TALK, { "user-agent": "claude-cli/2.1.355 (external, sdk-ts, agent-sdk/0.2.1)" }),
+      await ask("Bearer ended", TALK, { "x-claude-code-agent-id": "a1" }),
+      await ask("Bearer ended", TALK, { "x-claude-code-compaction": "auto" }),
     ];
     for (const answer of unread) {
       expect(answer.status).toBe(200);
       expect(answer.body).toContain("streamed by alpha");
-      expect(answer.body).not.toContain(said);
+      expect(answer.body).not.toContain(REFUSED_LINE);
     }
     const first = await ask("Bearer ended");
-    expect(first.body).toContain(said);
+    expect(first.body).toContain(REFUSED_LINE);
     expect(first.body).toContain("streamed by alpha");
     expect(first.body.match(/"type":"content_block_start","index":\d/g)).toEqual(['"type":"content_block_start","index":0', '"type":"content_block_start","index":1']);
-    expect((await ask("Bearer ended")).body).not.toContain(said);
-    expect((await ask("Bearer renewed and refused")).body).toContain(said);
+    expect((await ask("Bearer ended")).body).not.toContain(REFUSED_LINE);
+    expect((await ask("Bearer renewed and refused")).body).toContain(REFUSED_LINE);
 
     upstream.answersWith(undefined);
     expect((await ask("Bearer renewed")).headers["x-upstream"]).toBe("fake");
     upstream.answersWith((response) => void response.writeHead(401).end("{}"));
     expect((await ask("Bearer renewed")).status).toBe(401);
+  }, RUN_BOUND);
+
+  it("knows the refused login of each window apart from every other", async () => {
+    const { port } = await ownFirst(undefined, "stream");
+    const ask = async (window: string, login: string): Promise<string> =>
+      answeredBy(await sent(port, { path: "/v1/messages", headers: { ...WINDOW, "x-claude-code-session-id": window, authorization: login }, body: TALK }));
+    upstream.answersWith(refusing("Bearer ended", "Bearer ended too", "Bearer renewed and refused"));
+
+    expect([await ask("one", "Bearer ended"), await ask("one", "Bearer ended")]).toEqual(["own 401", "alpha, told"]);
+    expect([await ask("two", "Bearer ended too"), await ask("two", "Bearer ended too")]).toEqual(["own 401", "alpha, told"]);
+    expect([await ask("one", "Bearer ended"), await ask("two", "Bearer ended too")]).toEqual(["alpha", "alpha"]);
+    expect(await ask("three", "Bearer good")).toBe("own 200");
+    expect([await ask("one", "Bearer ended"), await ask("two", "Bearer ended too")]).toEqual(["alpha", "alpha"]);
+    expect(await ask("one", "Bearer renewed and refused")).toBe("alpha, told");
+  }, RUN_BOUND);
+
+  it("tells of a refused login with the first answer that comes, not with one a provider refused", async () => {
+    const { port } = await ownFirst(undefined, "limited-once");
+    const ask = async (): Promise<string> => answeredBy(await sent(port, { path: "/v1/messages", headers: WINDOW, body: TALK }));
+    upstream.answersWith(refusing(LOGIN.authorization));
+
+    expect(await ask()).toBe("own 401");
+    expect((await sent(port, { path: "/v1/messages", headers: WINDOW, body: TALK })).status).toBe(429);
+    expect([await ask(), await ask()]).toEqual(["alpha, told", "alpha"]);
   }, RUN_BOUND);
 
   it("holds nothing but its own messages for limited, and no other login", async () => {

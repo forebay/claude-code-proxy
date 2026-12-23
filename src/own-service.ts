@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OwnMemory } from "./own-memory.js";
 import { handedOn, sent, unreachable, type PassThrough } from "./pass-through.js";
 import type { OwnServiceArgument, Pair, Report } from "./services.js";
-import { isReadInWindow } from "./user-window.js";
+import { isReadInWindow, windowOf } from "./user-window.js";
 import { pairsOf } from "./wire.js";
 
 const FIRST_FAILED_STATUS = 400;
@@ -32,6 +32,7 @@ export class OwnService {
   readonly #memory: OwnMemory;
   readonly #credentials: readonly Pair[];
   readonly #login: string;
+  readonly #window: string | undefined;
   #held: IncomingMessage | undefined;
 
   constructor(request: OwnRequest, memory: OwnMemory) {
@@ -39,13 +40,14 @@ export class OwnService {
     this.#memory = memory;
     this.#credentials = credentialsOf(request);
     this.#login = memory.loginOf(this.#credentials);
+    this.#window = windowOf(request.incoming.headers);
   }
 
   /** What C tells from whether the application sent a login: the headers that may carry one, and no other. */
   argumentFor(model: string | null): OwnServiceArgument {
     const { through, body, models } = this.#request;
     const rest = this.#memory.rests(this.#login, model ?? "");
-    const refusal = this.#memory.refusal;
+    const refusal = this.#memory.refusalOf(this.#login, this.#window);
     return {
       headers: this.#credentials,
       placeholder_authorization: through.placeholderAuthorization,
@@ -54,7 +56,7 @@ export class OwnService {
       models,
       has_body: body.length > 0 ? 1 : 0,
       refused_at: refusal?.at ?? 0,
-      is_refused_login: refusal?.login === this.#login ? 1 : 0,
+      is_refused_login: refusal?.isOfLogin === true ? 1 : 0,
       sign_in: SIGN_IN,
       ...(rest === undefined ? {} : { has_rest_until: 1, rest_until: rest }),
     };
@@ -65,12 +67,16 @@ export class OwnService {
   }
 
   refused(): void {
-    this.#memory.refuse(this.#login);
+    this.#memory.refuse(this.#login, this.#window);
   }
 
-  /** Whether this request's answer is where the user is told that the login is refused, which one answer does. */
+  isReadInWindow(): boolean {
+    return isReadInWindow(this.#request.incoming.headers, this.#request.body);
+  }
+
+  /** Whether the answer that begins now is where the user is told that the login is refused, which one answer does. */
   tellsRefusal(): boolean {
-    return isReadInWindow(this.#request.incoming.headers, this.#request.body) && this.#memory.tellsRefusal();
+    return this.#memory.tellsRefusal(this.#login);
   }
 
   /**
@@ -84,7 +90,7 @@ export class OwnService {
     if (signal.aborted) return undefined;
     if ("error" in answered) return { kind: through.enums.forebay_report_kind.FOREBAY_REPORT_THROWN, message: (await unreachable(through, answered.error)).message };
     if (answered.incoming.statusCode! >= FIRST_FAILED_STATUS) return this.#heldBack(answered.incoming);
-    this.#memory.accept();
+    this.#memory.accept(this.#login, this.#window);
     await handedOn(through, answered.incoming, response);
     return response.destroyed && !response.writableFinished ? undefined : { kind: through.enums.forebay_report_kind.FOREBAY_REPORT_RESPONSE };
   }

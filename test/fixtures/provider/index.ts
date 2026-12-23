@@ -178,6 +178,7 @@ export default {
         probe.handledTokens.push(token);
         probe.handledMaxTokens.push(request.has_max_tokens === 1 ? request.max_tokens ?? null : null);
         if (mode === "hang-handle") return hungUntilCancelled(waiting, token, name);
+        if (mode === "limited-once") return handled(probe.handledTokens.length === 1 ? "rate-limited" : "stream", name, request, token);
         return handled(mode, name, request, token);
       },
       next(input: { stream: Stream }) {

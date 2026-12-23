@@ -2,13 +2,19 @@ import type { AnthropicEnums } from "./services.js";
 
 type Event = Readonly<Record<string, unknown>> & { readonly kind: number };
 
-/** A provider's stream with a text of its own before the first block, which every later block makes room for. */
+/**
+ * A provider's stream with a text of its own before the first block, which every later block makes room for, when `isDue`
+ * as the stream begins: one that fails before leaves the text to the next.
+ */
 export class ToldFirst {
   readonly #text: string;
+  readonly #isDue: () => boolean;
   readonly #enums: AnthropicEnums;
+  #isTold = false;
 
-  constructor(text: string, enums: AnthropicEnums) {
+  constructor(text: string, isDue: () => boolean, enums: AnthropicEnums) {
     this.#text = text;
+    this.#isDue = isDue;
     this.#enums = enums;
   }
 
@@ -16,8 +22,11 @@ export class ToldFirst {
   before(event: unknown): readonly unknown[] {
     const given = event as Event;
     const kinds = this.#enums.forebay_ir_event_kind;
-    if (given.kind === kinds.FOREBAY_IR_EVENT_MESSAGE_START) return [given, ...this.#block()];
-    return typeof given.index === "number" && this.#isOfBlock(given.kind) ? [{ ...given, index: given.index + 1 }] : [given];
+    if (given.kind === kinds.FOREBAY_IR_EVENT_MESSAGE_START) {
+      this.#isTold = this.#isDue();
+      return this.#isTold ? [given, ...this.#block()] : [given];
+    }
+    return this.#isTold && typeof given.index === "number" && this.#isOfBlock(given.kind) ? [{ ...given, index: given.index + 1 }] : [given];
   }
 
   /** The text as a block of a whole answer. */

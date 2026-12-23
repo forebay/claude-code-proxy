@@ -1,14 +1,21 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { Pair } from "./services.js";
 
-interface Refusal {
-  readonly login: string;
+/** A login the service refused, and the window that last asked with it, for a request that names one. */
+interface Refused {
+  readonly window: string | undefined;
   readonly at: number;
+}
+
+export interface Refusal {
+  readonly at: number;
+  /** Whether it was the login asked about, and not one the same window had before it. */
+  readonly isOfLogin: boolean;
 }
 
 /**
  * What the proxy remembers of the application's own service from one request to the next: until when each login is limited
- * for a model, and which login it refused last.
+ * for a model, and which logins it refused.
  *
  * @implNote A login is told from another by a digest under a key drawn as this starts, which is worth nothing to who
  * reads it: the login itself is kept nowhere.
@@ -16,8 +23,8 @@ interface Refusal {
 export class OwnMemory {
   readonly #key = randomBytes(32);
   readonly #rests = new Map<string, number>();
-  #refusal: Refusal | undefined;
-  #isRefusalTold = false;
+  readonly #refused = new Map<string, Refused>();
+  readonly #told = new Set<string>();
 
   /** What the login in `credentials` is told apart by. */
   loginOf(credentials: readonly Pair[]): string {
@@ -35,25 +42,38 @@ export class OwnMemory {
     this.#rests.set(JSON.stringify([login, model]), until);
   }
 
-  /** The last refusal since the service last took a login. */
-  get refusal(): Refusal | undefined {
-    return this.#refusal;
+  /**
+   * The refusal that counts for the login: its own, else the last one of its window.
+   * @implNote A window that renews its login comes back with another one, which would be refused as if for the first time.
+   */
+  refusalOf(login: string, window: string | undefined): Refusal | undefined {
+    const own = this.#refused.get(login);
+    if (own !== undefined) return { at: own.at, isOfLogin: true };
+    const earlier = this.#loginsOf(window).map((other) => this.#refused.get(other)!.at);
+    return earlier.length === 0 ? undefined : { at: Math.max(...earlier), isOfLogin: false };
   }
 
-  refuse(login: string): void {
-    if (this.#refusal?.login !== login) this.#isRefusalTold = false;
-    this.#refusal = { login, at: Date.now() };
+  refuse(login: string, window: string | undefined): void {
+    this.#refused.set(login, { window, at: Date.now() });
   }
 
-  accept(): void {
-    this.#refusal = undefined;
-    this.#isRefusalTold = false;
+  /** Forgets the refusals of the login the service took, and of those its window had before. */
+  accept(login: string, window: string | undefined): void {
+    for (const taken of [login, ...this.#loginsOf(window)]) {
+      this.#refused.delete(taken);
+      this.#told.delete(taken);
+    }
   }
 
-  /** Whether the refusal is to be told now, which it is once. */
-  tellsRefusal(): boolean {
-    const tells = !this.#isRefusalTold;
-    this.#isRefusalTold = true;
+  /** Whether the login's refusal is to be told now, which it is once. */
+  tellsRefusal(login: string): boolean {
+    const tells = !this.#told.has(login);
+    this.#told.add(login);
     return tells;
+  }
+
+  /** The refused logins of a window, none for a request that names no window. */
+  #loginsOf(window: string | undefined): string[] {
+    return window === undefined ? [] : [...this.#refused].filter(([, refused]) => refused.window === window).map(([login]) => login);
   }
 }
