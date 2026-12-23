@@ -5,6 +5,7 @@ import type { OwnService } from "./own-service.js";
 import { Relay } from "./relay.js";
 import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Provider, ProviderHandleAnswer, Report, Routing, SessionPlan, StepAnswer, StepArgument } from "./services.js";
 import type { ProxySettings } from "./settings.js";
+import { ToldFirst } from "./told-first.js";
 import { writeBody } from "./wire.js";
 import { zoneAt } from "./zone.js";
 
@@ -46,6 +47,8 @@ interface Exchange {
   refreshed: boolean;
   session?: SessionPlan;
   failureBody?: string;
+  /** What the user is to read before the answer, once. */
+  told?: string;
 }
 
 function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArgument {
@@ -70,10 +73,23 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
   };
 }
 
+/**
+ * What the user is told of a refused login, once and only in a conversation, which hands tools.
+ * @implNote Nothing else on the screen tells of it, and a request without tools may be one whose answer Claude Code reads itself.
+ */
+function refusalToTell({ walker, request }: Exchange, { notices }: StepAnswer): string | undefined {
+  const refusal = notices.find(({ kind }) => kind === walker.enums.routing.forebay_notice_kind.FOREBAY_NOTICE_LOGIN_REFUSED);
+  const tools = request.ir?.tools;
+  if (refusal === undefined || !Array.isArray(tools) || tools.length === 0) return undefined;
+  return walker.ownService.tellsRefusal() ? `${refusal.text}\n\n` : undefined;
+}
+
 async function stepped(exchange: Exchange, walk?: Handle, report?: Report): Promise<StepAnswer> {
   const answer = await exchange.walker.routing.step({ argument: argumentOf(exchange, walk, report) });
   exchange.walker.writeLog(answer.log);
   if (answer.has_rest_until === 1) exchange.walker.ownService.rested(exchange.request.model, answer.rest_until!);
+  if (answer.is_login_refused === 1) exchange.walker.ownService.refused();
+  exchange.told ??= refusalToTell(exchange, answer);
   return answer;
 }
 
@@ -156,11 +172,18 @@ function called(exchange: Exchange, answer: StepAnswer): Promise<Report | undefi
   return underToken(exchange, provider, async (token) => answered(exchange, provider, await handled(exchange, provider, requestFor(exchange, answer), token)));
 }
 
+/** The whole answer with the text before its first block. */
+function toldIn(response: unknown, text: string, enums: Enums): unknown {
+  const given = response as { readonly content?: readonly unknown[] };
+  return { ...given, content: [ToldFirst.block(text, enums.anthropic), ...(given.content ?? [])] };
+}
+
 /** Hands the client what the provider served, a stream to its end and released. */
 async function answered(exchange: Exchange, provider: Provider, served: ProviderHandleAnswer): Promise<Report | undefined> {
   const { enums } = exchange.walker;
   if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_RESPONSE) {
-    const body = await exchange.walker.anthropic.encode_response({ argument: { response: served.response, shares_conversation: 1 } });
+    const response = exchange.told === undefined ? served.response : toldIn(served.response, exchange.told, enums);
+    const body = await exchange.walker.anthropic.encode_response({ argument: { response, shares_conversation: 1 } });
     writeBody(exchange.response, body.status, body.headers, body.bytes);
     return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_RESPONSE };
   }
@@ -168,7 +191,9 @@ async function answered(exchange: Exchange, provider: Provider, served: Provider
     exchange.failureBody = served.failure!.body ?? "";
     return failureReport(served.failure!, enums);
   }
-  if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_STREAM) return exchange.relay.relayed(provider, served.stream);
+  if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_STREAM) {
+    return exchange.relay.relayed(provider, served.stream, exchange.told === undefined ? undefined : new ToldFirst(exchange.told, enums.anthropic));
+  }
   return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_THROWN, message: served.message ?? null };
 }
 
@@ -206,6 +231,7 @@ async function replied(exchange: Exchange, answer: StepAnswer): Promise<void> {
 /** Performs one step; answers the report it owes `step`, or undefined when the walk ends here. */
 async function performed(exchange: Exchange, answer: StepAnswer): Promise<Report | undefined> {
   const step = exchange.walker.enums.routing.forebay_step_kind;
+  if (answer.closes_connection === 1) exchange.response.setHeader("connection", "close");
   switch (answer.kind) {
     case step.FOREBAY_STEP_PASS_THROUGH:
       await exchange.walker.passThrough();

@@ -111,18 +111,27 @@ before`); a slot in the model map keeps it at one.
 with providers: `"opus": [{"ownLogin": true}, {"provider": "groq", "model": "llama-3.1-70b"}]`. The request goes out as it
 came and the answer comes back as it came, compressed ones and streams included; the login is in no log and no file.
 
-- The next target answers when the service answers 401, 402, 403, 429, 502, 503, 504 or 529 or cannot be reached, always before a byte went
+- The next target answers when the service answers 402, 403, 429, 502, 503, 504 or 529 or cannot be reached, always before a byte went
   to Claude Code. With none left Claude Code gets the service's own answer. An error inside a stream that began with a 200
   goes through as it came, since seeing it would need the body read.
-- After a 429 the login is passed over for that model until the reset the answer named, while another target runs. The time
-  is kept in memory alone and for the model, not for the account, as nothing of the login is kept: after signing in to
-  another account that model waits for the old reset until the front door is started again.
+- **A 401 is Claude Code's first**, which renews its login and asks again. Refused again, or within a minute of a refusal, the
+  next target answers, and the first answer of a conversation then begins with a line that says to sign in again. The login is
+  asked at every request all the same, so a new one takes over by itself.
+- After a 429 to a message the login is passed over for that model until the reset the answer named, while another target
+  runs. `src/own-memory.ts` keeps the time in memory, for the login too: it is told from another by a digest under a key
+  drawn at each start, so nothing of the login is kept. A limit on counting tokens holds no message back.
+- When every target is limited, Claude Code is told the first reset, at which one of them answers again.
+- **A provider before the login that is late** joins only while nobody is connected, so an answer in its place ends the connection.
+  One request right after another still leaves it no gap, and the login answers meanwhile; the launch says so.
 - A model the user set to nothing goes there only when the login comes first in the first filled slot.
 - Counting tokens and a lookup go the way of the model; a batch when every model in it is set to the login.
 - Without a login, that is with the placeholder or none, such a model is a 503 that says to sign in, unless another target runs.
 - **One change is made to a request**: thinking another provider wrote is cut out, since Anthropic answers a thinking block it did
   not sign with a 400 (read on 2026-12-23 under `https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting`).
   A provider's thinking therefore reaches Claude Code with a marked signature, and Anthropic's own never reaches a provider.
+  A batch is not looked into, so marked thinking in one reaches the service, which refuses it. Claude Code sends no batches.
+- Of an answer with several `set-cookie` headers one is handed on, and a header of the request with letters outside ASCII
+  arrives encoded twice. Claude Code sends and reads neither.
 
 ## What goes past the proxy
 

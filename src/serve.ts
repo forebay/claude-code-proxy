@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import type { OwnMemory } from "./own-memory.js";
 import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
 import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, RouteAnswer, Routing, SessionPlan } from "./services.js";
@@ -17,8 +18,7 @@ export interface Proxy {
   readonly limits: LimitsAnswer;
   readonly catalog: Catalog;
   readonly servedBy: Map<string, string>;
-  /** Until when the application's own service is limited for each model asked for. */
-  readonly ownRests: Map<string, number>;
+  readonly ownMemory: OwnMemory;
   readonly sessionPlan: () => Promise<SessionPlan>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
 }
@@ -126,7 +126,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
-  const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownRests);
+  const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
   const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
   await walk(walker, request, response, signal);
 }

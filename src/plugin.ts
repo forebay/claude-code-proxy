@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { PluginContext } from "@weivel/typescript/context";
 import { Catalog } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import { OwnMemory } from "./own-memory.js";
 import { serve, type Proxy } from "./serve.js";
 import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, PROVIDER_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Provider, type Routing, type Session, type SessionPlan } from "./services.js";
 import { readSettings, type ProxySettings } from "./settings.js";
@@ -115,7 +116,7 @@ async function started(context: PluginContext): Promise<Running> {
   const catalog = await Catalog.opened({ providers, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, writeLog, now: steadyNow });
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(providerType, () => catalog.noticed());
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), ownRests: new Map(), sessionPlan: () => planOf(session), writeLog };
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), ownMemory: new OwnMemory(), sessionPlan: () => planOf(session), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     proxy.port = await listening(routing, settings, server);

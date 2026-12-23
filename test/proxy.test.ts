@@ -333,7 +333,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
       const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
 
       expect(answer.status, answer.body).toBe(429);
-      expect(answer.headers["x-upstream"]).toBe("beta");
+      expect(answer.headers["x-upstream"]).toBe("alpha");
       expect(Number(answer.headers["retry-after"])).toBeGreaterThan(100);
       expect(JSON.parse(answer.body)).toMatchObject({ type: "error", error: { type: "rate_limit_error" } });
       expect(JSON.parse(answer.body).error.message).toMatch(/^You've hit your usage limit · resets at \d{1,2}:\d{2} (AM|PM) UTC$/);
@@ -1175,6 +1175,60 @@ describe("a model set to the user's own login", () => {
     expect(await ask()).toBe("the upstream");
   }, RUN_BOUND);
 
+  it("hands Claude Code the first refusal of a login to renew it, then falls over and tells the user once", async () => {
+    const { port } = await ownFirst(undefined, "stream");
+    const talk = JSON.stringify({ model: OPUS, max_tokens: 16, stream: true, tools: [{ name: "Read", input_schema: { type: "object" } }], messages: [{ role: "user", content: "hi" }] });
+    const ask = (authorization: string, body = talk): Promise<Answer> => sent(port, { path: "/v1/messages", headers: { ...LOGIN, authorization }, body });
+    const said = "Your own login was refused, so another model answers until you sign in again: type /login.";
+    upstream.answersWith((response) => void response.writeHead(401, { "x-own": "yes" }).end("{}"));
+
+    expect(await ask("Bearer ended")).toMatchObject({ status: 401, headers: { "x-own": "yes" } });
+    const helper = await ask("Bearer ended", OWN_BODY.replace('"max_tokens"', '"stream":true, "max_tokens"'));
+    expect(helper.status).toBe(200);
+    expect(helper.body).not.toContain(said);
+    const first = await ask("Bearer ended");
+    expect(first.body).toContain(said);
+    expect(first.body).toContain("streamed by alpha");
+    expect(first.body.match(/"type":"content_block_start","index":\d/g)).toEqual(['"type":"content_block_start","index":0', '"type":"content_block_start","index":1']);
+    expect((await ask("Bearer ended")).body).not.toContain(said);
+    expect((await ask("Bearer renewed and refused")).body).toContain(said);
+
+    upstream.answersWith(undefined);
+    expect((await ask("Bearer renewed")).headers["x-upstream"]).toBe("fake");
+    upstream.answersWith((response) => void response.writeHead(401).end("{}"));
+    expect((await ask("Bearer renewed")).status).toBe(401);
+  }, RUN_BOUND);
+
+  it("holds nothing but its own messages for limited, and no other login", async () => {
+    const { port } = await ownFirst();
+    const ask = async (authorization = LOGIN.authorization): Promise<string> => served(await sent(port, { path: "/v1/messages", headers: { ...LOGIN, authorization }, body: OWN_BODY }));
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
+    expect((await sent(port, { path: "/v1/messages/count_tokens", headers: LOGIN, body: OWN_BODY })).status).toBe(200);
+    upstream.answersWith(undefined);
+    expect(await ask()).toBe("the upstream");
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
+    expect(await ask()).toBe("served by alpha");
+    upstream.answersWith(undefined);
+    expect(await ask()).toBe("served by alpha");
+    expect(await ask("Bearer another account")).toBe("the upstream");
+  }, RUN_BOUND);
+
+  it("tells when the first of two limited targets answers again", async () => {
+    const { port } = await ownFirst(undefined, "rate-limited");
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 5_000));
+    const answer = await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    expect(answer.status).toBe(429);
+    expect(Number(answer.headers["retry-after"])).toBeLessThan(10);
+  }, RUN_BOUND);
+
+  it("ends the connection with an answer in place of a provider that is not there, which can then join", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, chained({ opus: [{ provider: "late", model: MODEL }, OWN_LOGIN], sonnet: [OWN_LOGIN] })), providerInstall("alpha", "plain")]);
+    const ask = (model: string): Promise<Answer> => sent(port, { path: "/v1/messages", headers: { ...LOGIN, connection: "keep-alive" }, body: asking(model) });
+    expect((await ask(OPUS)).headers.connection).toBe("close");
+    expect((await ask(MODEL)).headers.connection).toBe("keep-alive");
+  }, RUN_BOUND);
+
   it("hands on the service's own words when nobody comes after it", async () => {
     const { port } = await ownFirst(chained({ opus: [OWN_LOGIN] }));
     upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
@@ -1185,7 +1239,7 @@ describe("a model set to the user's own login", () => {
     expect(upstream.received).toHaveLength(2);
   }, RUN_BOUND);
 
-  it("asks the target that takes over for no longer reply than its model can write", async () => {
+  it("asks no provider for a longer reply than its model can write, as Claude Code names its maximum for its own", async () => {
     const port = await freePort();
     const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN, ALPHA], sonnet: [ALPHA] })), providerInstall("alpha", "plain", { output: "8192" })]);
     upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
@@ -1194,7 +1248,7 @@ describe("a model set to the user's own login", () => {
     await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(OPUS, { type: "enabled", budget_tokens: 127_999 }) });
     await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(MODEL, { type: "adaptive" }) });
 
-    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledMaxTokens.map(Number)).toEqual([8192, 128_000]);
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledMaxTokens.map(Number)).toEqual([8192, 8192]);
   }, RUN_BOUND);
 
   it("answers after a provider that is limited", async () => {
@@ -1203,11 +1257,11 @@ describe("a model set to the user's own login", () => {
     expect(upstream.received[0]!.body).toBe(OWN_BODY);
   }, RUN_BOUND);
 
-  it("falls over at a refused login and an unreachable service, and hands on a fault of the request", async () => {
+  it("falls over at an overloaded and an unreachable service, and hands on a fault of the request", async () => {
     const { port } = await ownFirst();
     const ask = async (): Promise<string> => served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }));
     const answering = (status: number) => (response: ServerResponse) => void response.writeHead(status).end("{}");
-    upstream.answersWith(answering(401));
+    upstream.answersWith(answering(503));
     expect(await ask()).toBe("served by alpha");
     upstream.answersWith(answering(400));
     expect(await ask()).toBe("400");

@@ -1,9 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { OwnMemory } from "./own-memory.js";
 import { handedOn, sent, unreachable, type PassThrough } from "./pass-through.js";
 import type { OwnServiceArgument, Pair, Report } from "./services.js";
 import { pairsOf } from "./wire.js";
 
 const FIRST_FAILED_STATUS = 400;
+/** What the user does in Claude Code to sign in again. */
+const SIGN_IN = "type /login";
 
 /** One request as the application sent it, which C may send to the application's own service on the login it came with. */
 export interface OwnRequest {
@@ -16,35 +19,57 @@ export interface OwnRequest {
   readonly models: readonly string[];
 }
 
+/** The headers of the request that may carry a login, and no other. */
+function credentialsOf({ through, incoming }: OwnRequest): Pair[] {
+  const names = new Set(["authorization", ...through.keyHeaders.map((name) => name.toLowerCase())]);
+  return pairsOf(incoming.headers).filter(({ name }) => names.has(name.toLowerCase()));
+}
+
 /** Asks the application's own service, and holds an answer it failed with back until C decided what becomes of it. */
 export class OwnService {
   readonly #request: OwnRequest;
-  readonly #rests: Map<string, number>;
+  readonly #memory: OwnMemory;
+  readonly #credentials: readonly Pair[];
+  readonly #login: string;
   #held: IncomingMessage | undefined;
 
-  /** `rests` is until when the service is limited for each model asked for, as C told it. */
-  constructor(request: OwnRequest, rests: Map<string, number>) {
+  constructor(request: OwnRequest, memory: OwnMemory) {
     this.#request = request;
-    this.#rests = rests;
+    this.#memory = memory;
+    this.#credentials = credentialsOf(request);
+    this.#login = memory.loginOf(this.#credentials);
   }
 
   /** What C tells from whether the application sent a login: the headers that may carry one, and no other. */
   argumentFor(model: string | null): OwnServiceArgument {
-    const { through, incoming, body, models } = this.#request;
-    const rest = this.#rests.get(model ?? "");
+    const { through, body, models } = this.#request;
+    const rest = this.#memory.rests(this.#login, model ?? "");
+    const refusal = this.#memory.refusal;
     return {
-      headers: this.#credentials(),
+      headers: this.#credentials,
       placeholder_authorization: through.placeholderAuthorization,
       placeholder_key_headers: through.keyHeaders,
       now: Date.now(),
       models,
       has_body: body.length > 0 ? 1 : 0,
+      refused_at: refusal?.at ?? 0,
+      is_refused_login: refusal?.login === this.#login ? 1 : 0,
+      sign_in: SIGN_IN,
       ...(rest === undefined ? {} : { has_rest_until: 1, rest_until: rest }),
     };
   }
 
   rested(model: string | null, until: number): void {
-    this.#rests.set(model ?? "", until);
+    this.#memory.rest(this.#login, model ?? "", until);
+  }
+
+  refused(): void {
+    this.#memory.refuse(this.#login);
+  }
+
+  /** Whether the user is still to be told that this login is refused, which a request tells once. */
+  tellsRefusal(): boolean {
+    return this.#memory.tellsRefusal();
   }
 
   /**
@@ -58,6 +83,7 @@ export class OwnService {
     if (signal.aborted) return undefined;
     if ("error" in answered) return { kind: through.enums.forebay_report_kind.FOREBAY_REPORT_THROWN, message: (await unreachable(through, answered.error)).message };
     if (answered.incoming.statusCode! >= FIRST_FAILED_STATUS) return this.#heldBack(answered.incoming);
+    this.#memory.accept();
     await handedOn(through, answered.incoming, response);
     return response.destroyed && !response.writableFinished ? undefined : { kind: through.enums.forebay_report_kind.FOREBAY_REPORT_RESPONSE };
   }
@@ -73,11 +99,6 @@ export class OwnService {
   release(): void {
     this.#held?.destroy();
     this.#held = undefined;
-  }
-
-  #credentials(): Pair[] {
-    const names = new Set(["authorization", ...this.#request.through.keyHeaders.map((name) => name.toLowerCase())]);
-    return pairsOf(this.#request.incoming.headers).filter(({ name }) => names.has(name.toLowerCase()));
   }
 
   /** @implNote Its body is left unread, so whoever answers next waits for no more than the headers. */

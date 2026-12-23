@@ -90,6 +90,9 @@ export interface OwnServiceArgument {
   readonly rest_until?: number;
   readonly models: readonly string[];
   readonly has_body: number;
+  readonly refused_at: number;
+  readonly is_refused_login: number;
+  readonly sign_in: string;
 }
 
 export interface StepArgument {
@@ -134,6 +137,11 @@ export interface StepAnswer {
   /** Until when the application's own service is limited for the model asked for, when `has_rest_until` is 1. */
   readonly has_rest_until?: number;
   readonly rest_until?: number;
+  /** 1 once the application's own service refused the login. */
+  readonly is_login_refused?: number;
+  /** 1 for a call in place of a provider that does not run, which joins only while nobody is connected. */
+  readonly closes_connection?: number;
+  readonly notices: readonly { readonly kind: number; readonly text: string }[];
 }
 
 /** Who would answer a request for a model, best first; one whose model is null is the application's own service. */
@@ -339,6 +347,7 @@ export interface Log {
  */
 export const ROUTING_ENUM_NAMES = {
   forebay_arrival_kind: ["FOREBAY_ARRIVAL_HEALTH", "FOREBAY_ARRIVAL_REFUSE"],
+  forebay_notice_kind: ["FOREBAY_NOTICE_LOGIN_REFUSED"],
   forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION", "FOREBAY_STEP_CALL_OWN_SERVICE", "FOREBAY_STEP_ANSWER_OWN_SERVICE"],
   forebay_operation: ["FOREBAY_OPERATION_MESSAGE", "FOREBAY_OPERATION_COUNT_TOKENS", "FOREBAY_OPERATION_OTHER_PROMPT", "FOREBAY_OPERATION_ANSWERED_HERE"],
   forebay_report_kind: ["FOREBAY_REPORT_RESPONSE", "FOREBAY_REPORT_STREAMED", "FOREBAY_REPORT_STREAM_FAILED", "FOREBAY_REPORT_THROWN", "FOREBAY_REPORT_FAILURE"],
@@ -355,7 +364,8 @@ export type RoutingEnums = RequiredEnums<typeof ROUTING_ENUM_NAMES>;
 
 export const ANTHROPIC_ENUM_NAMES = {
   forebay_anthropic_route_kind: ["FOREBAY_ANTHROPIC_ROUTE_MESSAGES", "FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST", "FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP", "FOREBAY_ANTHROPIC_ROUTE_COUNT_TOKENS", "FOREBAY_ANTHROPIC_ROUTE_OTHER_PROMPT"],
-  forebay_ir_event_kind: ["FOREBAY_IR_EVENT_ERROR"],
+  forebay_ir_event_kind: ["FOREBAY_IR_EVENT_MESSAGE_START", "FOREBAY_IR_EVENT_CONTENT_BLOCK_START", "FOREBAY_IR_EVENT_TEXT_DELTA", "FOREBAY_IR_EVENT_CONTENT_BLOCK_STOP", "FOREBAY_IR_EVENT_ERROR"],
+  forebay_ir_block_kind: ["FOREBAY_IR_BLOCK_TEXT"],
 } as const;
 
 export type AnthropicEnums = RequiredEnums<typeof ANTHROPIC_ENUM_NAMES>;
