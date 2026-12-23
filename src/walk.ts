@@ -95,9 +95,18 @@ function cancelCall(provider: Provider, token: bigint): void {
     .catch(() => undefined);
 }
 
+function lower(request: Record<string, unknown>, most: bigint): void {
+  if (BigInt(request.max_tokens as bigint | number) > most) request.max_tokens = most;
+  const thinking = request.thinking as { has_budget_tokens?: number; budget_tokens?: bigint | number } | null | undefined;
+  if (thinking?.has_budget_tokens === 1 && BigInt(thinking.budget_tokens!) >= BigInt(request.max_tokens as bigint | number)) {
+    request.thinking = { ...thinking, budget_tokens: BigInt(request.max_tokens as bigint | number) / 2n };
+  }
+}
+
 /**
  * The request the provider is handed: the model the step chose and, when the client named no maximum, the model's
- * output limit the step answered, since a format such as Anthropic's requires one.
+ * output limit the step answered, since a format such as Anthropic's requires one. A maximum the client named for a model
+ * of its own is lowered to what the step answers as the most, and a thinking budget to half of that.
  */
 function requestFor(exchange: Exchange, answer: StepAnswer): Record<string, unknown> {
   const request: Record<string, unknown> = { ...exchange.request.ir, model: answer.model! };
@@ -105,6 +114,7 @@ function requestFor(exchange: Exchange, answer: StepAnswer): Record<string, unkn
     request.has_max_tokens = 1;
     request.max_tokens = answer.output;
   }
+  if (answer.has_most_output === 1 && answer.most_output !== undefined) lower(request, answer.most_output);
   return request;
 }
 

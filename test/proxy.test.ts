@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { startHost, type RunningHost } from "@weivel/typescript/program";
 import { freePort } from "@weivel/typescript/testing";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { abandonedAfterFirstBytes, pending, sent, type Answer } from "./fixtures/client.js";
 import { bundled, homeWith, HOST_ID, LANGUAGE, REPOSITORY, type Home, type Install } from "./fixtures/home.js";
 import { fakeUpstream, type Upstream } from "./fixtures/upstream.js";
@@ -836,13 +836,17 @@ describe("what the proxy sends upstream", () => {
     ["nothing", {}, "a provider has not answered"],
     ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "the provider alpha has not answered"],
   ])("is no model of a provider whose models are refused, which is the user's to end after ten seconds, with %s mapped", async (_what, settings, why) => {
+    const wall = Date.now;
+    let setBack = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => wall() - setBack);
     const port = await freePort();
     await started([proxyInstall(port, settings), providerInstall("alpha", "models-refused")]);
 
     const first = await sent(port, { path: "/v1/messages", body: MESSAGES });
     await expectEveryModelRefused(port, why);
     await waited(10_000);
-    const last = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    setBack = 60_000;
+    const last = await sent(port, { path: "/v1/messages", body: MESSAGES }).finally(() => clock.mockRestore());
 
     expectRefused(first, `${why} yet`);
     expectRefused(last, `${why} which models it serves`);
@@ -1179,6 +1183,18 @@ describe("a model set to the user's own login", () => {
       expect(answer).toMatchObject({ status: 429, headers: { "x-own": "yes" }, body: '{"type":"error", "error":{"type":"rate_limit_error","message":"limited"}}' });
     }
     expect(upstream.received).toHaveLength(2);
+  }, RUN_BOUND);
+
+  it("asks the target that takes over for no longer reply than its model can write", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN, ALPHA], sonnet: [ALPHA] })), providerInstall("alpha", "plain", { output: "8192" })]);
+    upstream.answersWith(limitedUntil(Math.ceil(Date.now() / 1000) * 1000 + 60_000));
+    const asking = (model: string, thinking: unknown): string => JSON.stringify({ model, max_tokens: 128_000, thinking, messages: [{ role: "user", content: "hi" }] });
+
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(OPUS, { type: "enabled", budget_tokens: 127_999 }) });
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(MODEL, { type: "adaptive" }) });
+
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledMaxTokens.map(Number)).toEqual([8192, 128_000]);
   }, RUN_BOUND);
 
   it("answers after a provider that is limited", async () => {

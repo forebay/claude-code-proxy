@@ -128,6 +128,9 @@ export interface StepAnswer {
   readonly walk?: Handle;
   readonly has_output?: number;
   readonly output?: bigint;
+  /** The most a provider beside the application's own service is asked to write, when `has_most_output` is 1. */
+  readonly has_most_output?: number;
+  readonly most_output?: bigint;
   /** Until when the application's own service is limited for the model asked for, when `has_rest_until` is 1. */
   readonly has_rest_until?: number;
   readonly rest_until?: number;
