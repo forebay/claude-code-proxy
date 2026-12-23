@@ -110,6 +110,20 @@ Of two providers that offer a model the user mapped to neither, the first in ord
 which models it serves the other does. The log says once when a model moves (`alpha served ..., which beta served
 before`); a slot in the model map keeps it at one.
 
+## Who may use the proxy
+
+**Only the windows of its session.** The proxy holds the user's keys and sends requests on their login, and any program of the
+computer can reach a port. So the address a launch hands Claude Code begins with a secret of the session, `/<secret>/v1/...`,
+which the manifest asks for with `frontDoor.entry`. The proxy asks runtime's `session` for it at its start, and does not open
+without it, and again before each request. `routing`'s `arrival` compares it before anything else is looked at and answers
+the path without it, so nothing after that can log it, answer it or send it on. A request without it is a 403; `/health` alone
+stays open, and says nothing. The log says the first one that is refused and at the end how many there were, never
+what they asked for, and each window is told once, before the next answer of a provider.
+
+What this does not keep out: a program with the user's own rights, which can read the secret and the keys as well, and one
+that Claude Code starts, which inherits its variables. Claude Code shows the address in `/status`, and writes it to its debug
+file and, with its model discovery on, to its cache.
+
 ## What changes while windows are open
 
 **A model the user chooses answers from the next prompt on**, in every open window; an answer that is running ends as it is.

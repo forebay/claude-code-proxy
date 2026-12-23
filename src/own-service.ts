@@ -70,6 +70,10 @@ export class OwnService {
     this.#memory.refuse(this.#login, this.#window);
   }
 
+  get window(): string | undefined {
+    return this.#window;
+  }
+
   isReadInWindow(): boolean {
     return isReadInWindow(this.#request.incoming.headers, this.#request.body);
   }

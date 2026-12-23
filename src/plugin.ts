@@ -5,6 +5,7 @@ import { messageOf } from "./error-message.js";
 import { OwnMemory } from "./own-memory.js";
 import { serve, type Proxy } from "./serve.js";
 import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, PROVIDER_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Provider, type Routing, type Session, type SessionPlan } from "./services.js";
+import { Strangers } from "./strangers.js";
 import { modelMapReader, readSettings, type ProxySettings } from "./settings.js";
 
 const PROVIDER_CAPABILITY = "forebay.provider";
@@ -13,6 +14,7 @@ interface Running {
   readonly server: Server;
   readonly catalog: Catalog;
   readonly unwatch: () => void;
+  readonly strangers: Strangers;
 }
 
 /**
@@ -131,21 +133,23 @@ async function started(context: PluginContext): Promise<Running> {
   const catalog = await Catalog.opened({ providers, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, writeLog, now: steadyNow });
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(providerType, () => catalog.noticed());
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), ownMemory: new OwnMemory(), sessionPlan: () => planOf(session), switchedOff: switchedOffReader(session, warn), modelMap: modelMapReader(session, settings, warn), writeLog };
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), ownMemory: new OwnMemory(), sessionPlan: () => planOf(session), switchedOff: switchedOffReader(session, warn), modelMap: modelMapReader(session, settings, warn), entry: async () => (await session.entry({})).secret, strangers: new Strangers(warn), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
+    await refusalAsError(proxy.entry());
     proxy.port = await listening(routing, settings, server);
   } catch (error) {
     unwatch();
     catalog.release();
     throw error;
   }
-  return { server, catalog, unwatch };
+  return { server, catalog, unwatch, strangers: proxy.strangers };
 }
 
 function stopped(stopping: Running): Promise<void> {
   stopping.unwatch();
   stopping.catalog.release();
+  stopping.strangers.summed();
   return new Promise((resolve) => {
     stopping.server.close(() => resolve());
     stopping.server.closeAllConnections();

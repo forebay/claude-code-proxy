@@ -57,7 +57,8 @@
   },
   "frontDoor": {
     "placeholderAuthorization": "setting:proxy.placeholderAuthorization",
-    "modelMap": "setting:routing.modelMap"
+    "modelMap": "setting:routing.modelMap",
+    "entry": "path"
   },
   "access": [
     { "kind": "port", "target": "setting:proxy.port", "mode": "listen", "why": "Claude Code sends its requests to the proxy here" },

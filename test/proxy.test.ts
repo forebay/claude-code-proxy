@@ -7,7 +7,7 @@ import { gzipSync } from "node:zlib";
 import { startHost, type RunningHost } from "@weivel/typescript/program";
 import { freePort } from "@weivel/typescript/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { abandonedAfterFirstBytes, pending, sent, type Answer } from "./fixtures/client.js";
+import { abandonedAfterFirstBytes, askedWith, pending, sent, type Answer } from "./fixtures/client.js";
 import { bundled, homeWith, HOST_ID, LANGUAGE, REPOSITORY, type Home, type Install } from "./fixtures/home.js";
 import { fakeUpstream, type Upstream } from "./fixtures/upstream.js";
 
@@ -193,15 +193,6 @@ function noteLayer(home: Home, repair: Record<string, unknown>): void {
   writeFileSync(join(wire, `${HOST_ID}.json`), JSON.stringify({ secret: "0".repeat(64), endpoints: { c: join(home.base, "c.sock") }, repairs: { c: repair } }));
 }
 
-/** Lays the session out as a launch does: the proxy holds the front door, and `repair` is noted of the c layer beside it. */
-function formedWith(home: Home, repair: Record<string, unknown>): void {
-  noteLayer(home, repair);
-  const bundles = dirname(dirname(home.installs.find(({ id }) => id === "claude-code-proxy")!.bundle));
-  const standard = join(bundles, HOST_ID, "1.0.0");
-  mkdirSync(standard, { recursive: true });
-  writeFileSync(join(standard, "host.json"), JSON.stringify({ plugins: ["claude-code-proxy"] }));
-}
-
 const LATE = "is still starting";
 
 /** The repair of a layer that is late, which a window that watches renews. */
@@ -228,6 +219,20 @@ function withoutAlphasBundle(home: Home): void {
   const { planned } = JSON.parse(readFileSync(file, "utf8"));
   delete planned.alpha;
   writeFileSync(file, JSON.stringify({ planned, missing: { alpha: true } }));
+}
+
+/** The file the session's secret is in, as a launch reads it. */
+function entryFileOf(home: Home): string {
+  return join(home.processes, "..", "wire", `${HOST_ID}.entry`);
+}
+
+function entryOf(home: Home): string {
+  return readFileSync(entryFileOf(home), "utf8");
+}
+
+/** Puts a folder where the runtime writes the port it moves a taken one to, so the proxy meets the taken one itself. */
+function keepsNoPort(home: Home): void {
+  mkdirSync(join(home.base, "application", "config", "access", "claude-code-proxy.json", "in the way"), { recursive: true });
 }
 
 function settingsOf(home: Home): string {
@@ -263,6 +268,7 @@ async function started(installs: readonly Install[], prepared: (home: Home) => v
     warn: (message: string) => logged.push({ level: "warn", message }),
     error: (message: string) => logged.push({ level: "error", message }),
   };
+  askedWith((installs[0]!.settings.proxy as { port: number }).port, () => entryOf(home));
   const host = await startHost({ hostLibraryPath: home.runtime, arguments: [LANGUAGE, HOST_ID], log });
   const run = { home, host, logged };
   running.push(run);
@@ -744,7 +750,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
   it("refuses its activation in C's words when the port is already taken", async () => {
     const port = await freePort();
     await blocked(port);
-    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")], keepsNoPort);
 
     expect(readyRecord(run.home)).toMatchObject({
       refused: expect.stringContaining(`claude-code-proxy is enabled but did not start: its activate threw: port ${port} on 127.0.0.1 is already in use, so the proxy cannot listen; fix: stop what listens on port ${port}`),
@@ -977,7 +983,7 @@ describe("what the proxy sends upstream", () => {
 
   it("is nothing while a provider of the session is late, which each 503 names and Claude Code repeats", async () => {
     const port = await freePort();
-    await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, late()));
+    await started([proxyInstall(port), farProviderInstall()], (home) => noteLayer(home, late()));
     for (const asked of EVERY_ASKING) await sent(port, asked);
     const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
     expectRefused(answer, `the provider far is not there yet, as the c layer ${LATE}`);
@@ -987,7 +993,7 @@ describe("what the proxy sends upstream", () => {
 
   it("is nothing after a provider of the session was given up, whose 503 says why and is not repeated", async () => {
     const port = await freePort();
-    await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, { state: "away", cause: "given up", text: "the window was told", why: "ended 4 times" }));
+    await started([proxyInstall(port), farProviderInstall()], (home) => noteLayer(home, { state: "away", cause: "given up", text: "the window was told", why: "ended 4 times" }));
     for (const asked of EVERY_ASKING) await sent(port, asked);
     const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
     expectRefused(answer, "the provider far is not running, as the c layer ended 4 times");
@@ -997,7 +1003,7 @@ describe("what the proxy sends upstream", () => {
 
   it("is nothing while it cannot be told how the session's providers stand", async () => {
     const port = await freePort();
-    const { home } = await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, late()));
+    const { home } = await started([proxyInstall(port), farProviderInstall()], (home) => noteLayer(home, late()));
     writeFileSync(join(dirname(home.processes), "wire", `${HOST_ID}.json`), "{");
     for (const asked of EVERY_ASKING) await sent(port, asked);
     expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), "it cannot be told which providers this session has");
@@ -1010,7 +1016,7 @@ describe("what the proxy sends upstream", () => {
     ["that has not answered yet", () => providerInstall("alpha", "plain", { modelsDelay: "60000" }), "alpha", {}],
   ])("is nothing after a provider %s was disabled and the front door replaced", async (_which, provider, id) => {
     const port = await freePort();
-    const run = await started([proxyInstall(port), provider()], (home) => formedWith(home, late()));
+    const run = await started([proxyInstall(port), provider()], (home) => noteLayer(home, late()));
     disable(run.home, id);
     await replaced(run);
     for (const asked of EVERY_ASKING) await sent(port, asked);
@@ -1029,7 +1035,7 @@ describe("what the proxy sends upstream", () => {
 
   it("is served by the provider that runs while another is late", async () => {
     const port = await freePort();
-    await started([proxyInstall(port), providerInstall("alpha", "plain"), farProviderInstall()], (home) => formedWith(home, late()));
+    await started([proxyInstall(port), providerInstall("alpha", "plain"), farProviderInstall()], (home) => noteLayer(home, late()));
     expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(200);
     expect(upstream.received).toEqual([]);
   }, RUN_BOUND);
@@ -1350,6 +1356,81 @@ describe("a provider that cannot serve its model", () => {
     expect(listedIds((await sent(port, { method: "GET", path: "/v1/models" })).body)).toEqual(["claude-sonnet-5"]);
     probe(run).offer([]);
     expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(410);
+  }, RUN_BOUND);
+});
+
+describe("a program that does not know the session's address", () => {
+  const STRANGER_LINE = "forebay: Another program asked this window's proxy for something without its address and was refused.";
+  const window = (id: string): Record<string, string> => ({ ...WINDOW, "x-claude-code-session-id": id });
+  const talk = JSON.stringify({ ...JSON.parse(TALK), model: MODEL });
+
+  it("gets nothing on any route, whatever it asks and however close its guess, and its request goes nowhere", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+    const secret = entryOf(run.home);
+    const wrong = `${secret.slice(0, -1)}${secret.endsWith("0") ? "1" : "0"}`;
+    const asked = [...EVERY_ASKING, { path: "/v1/messages", body: MESSAGES }, { method: "GET", path: "/v1/models" }, { method: "HEAD", path: "/api/hello" }, { path: "/v1/anything/new", body: "{}" }];
+    for (const what of asked) {
+      for (const path of [what.path, `/${wrong}${what.path}`, `/${secret}0${what.path}`, `/%2f${secret}${what.path}`, `//${secret}${what.path}`]) {
+        const answer = await sent(port, { ...what, path, isStranger: true });
+        expect(answer.status, path).toBe(403);
+        expect(answer.body + JSON.stringify(answer.headers), path).not.toMatch(new RegExp(`${secret}|${wrong}`));
+      }
+    }
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledTokens).toEqual([]);
+    expect(upstream.received).toEqual([]);
+    expect(await sent(port, { method: "GET", path: "/health", isStranger: true })).toMatchObject({ status: 200, body: "ok" });
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(200);
+    await run.host.stop();
+    expect(loggedIn(run.home).match(/without this session's address/g)).toHaveLength(2);
+  }, RUN_BOUND);
+
+  it("is told of once in every window, with no word of what it asked", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "stream")]);
+    const ask = async (id: string): Promise<boolean> => (await sent(port, { path: "/v1/messages", headers: window(id), body: talk })).body.includes(STRANGER_LINE);
+    expect(await ask("one")).toBe(false);
+    for (let count = 0; count < 3; count++) await sent(port, { path: "/v1/messages?who=intruder", body: "secret plans", isStranger: true });
+    expect([await ask("one"), await ask("one"), await ask("two"), await ask("two")]).toEqual([true, false, true, false]);
+    await run.host.stop();
+    expect(loggedIn(run.home)).not.toMatch(/intruder|secret plans/);
+  }, RUN_BOUND);
+
+  it("learns the address from no log, answer or request that is sent on", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN, ALPHA] })), providerInstall("alpha", "500")]);
+    const secret = entryOf(run.home);
+    const answers = [
+      await sent(port, { path: "/v1/messages?beta=true", headers: LOGIN, body: OWN_BODY }),
+      await sent(port, { path: "/v1/messages", body: "{" }),
+      await sent(port, { method: "GET", path: "/v1/models/unknown%" }),
+      await sent(port, { method: "GET", path: "/api/oauth/profile", headers: LOGIN }),
+      await sent(port, { path: "/v1/messages", body: MESSAGES }),
+    ];
+    expect(upstream.received.length).toBeGreaterThan(1);
+    expect(JSON.stringify([answers, upstream.received])).not.toContain(secret);
+    const record = readFileSync(join(run.home.processes, `${HOST_ID}.ready.json`), "utf8");
+    await run.host.stop();
+    expect(record + loggedIn(run.home) + JSON.stringify(run.logged)).not.toContain(secret);
+    expect(JSON.parse(record)).toMatchObject({ asksEntry: true, environment: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}` } });
+  }, RUN_BOUND);
+
+  it("does not get in when the front door is started again, which the session's windows do", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+    const secret = entryOf(run.home);
+    await replaced(run);
+    await listening(port);
+    expect(entryOf(run.home)).toBe(secret);
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(200);
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES, isStranger: true })).status).toBe(403);
+  }, RUN_BOUND);
+
+  it("finds no open proxy when the session has no secret to give", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")], (home) => mkdirSync(join(entryFileOf(home), "in the way"), { recursive: true }));
+    expect(readyRecord(run.home).refused).toContain("claude-code-proxy is enabled but did not start");
+    await expect(sent(port, { method: "GET", path: "/health", isStranger: true })).rejects.toThrow();
   }, RUN_BOUND);
 });
 

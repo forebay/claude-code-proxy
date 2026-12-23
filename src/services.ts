@@ -156,6 +156,11 @@ export interface ArrivalAnswer {
   readonly body?: string;
   readonly reply_kind: number;
   readonly message?: string;
+  /** The path to read for a request that is routed, without the secret it came with. */
+  readonly path?: string;
+  /** 1 for a request refused for its secret, `notice` then being what the user may be told. */
+  readonly is_stranger?: number;
+  readonly notice?: string;
 }
 
 export interface LimitsAnswer {
@@ -231,7 +236,7 @@ export interface Routing {
     };
   }): Promise<{ target: string; headers: readonly Pair[] }>;
   reply_headers(input: { argument: { headers: readonly Pair[]; rewritten: number } }): Promise<{ headers: readonly Pair[] }>;
-  arrival(input: { argument: { path: string; headers: readonly Pair[]; port: number } }): Promise<ArrivalAnswer>;
+  arrival(input: { argument: { path: string; headers: readonly Pair[]; port: number; secret: string } }): Promise<ArrivalAnswer>;
   port(input: { argument: { value: unknown; interface_command: unknown; failure?: { in_use: number; detail: string } } }): Promise<{ port: number; address: string }>;
   failure(input: { argument: { reason: number; upstream?: unknown; detail: string } }): Promise<FailureAnswer>;
   catalog_open(input: { argument: { now: number; profile: RoutingProfile; settings: unknown } }): Promise<CatalogOpenAnswer>;
@@ -340,6 +345,8 @@ export interface Session {
   switched_off(input: Record<string, never>): Promise<{ ids: readonly string[]; unread?: string | null }>;
   /** One of this plugin's settings as it stands, as JSON, neither member for one without a value; `unread` says why it cannot be told. */
   setting(input: { argument: { key: string } }): Promise<{ json?: string | null; unread?: string | null }>;
+  /** The secret the path of every request of this session's windows begins with, refused when there is none. */
+  entry(input: Record<string, never>): Promise<{ secret: string }>;
 }
 
 export interface Log {

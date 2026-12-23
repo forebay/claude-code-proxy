@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { bundlePlugin } from "@weivel/typescript/bundle";
 import type { BoundDefinition } from "@weivel/typescript/host";
@@ -52,6 +52,14 @@ function hintedLibrary(id: string, placed: PlacedLibrary): Record<string, unknow
   return { id, version: null, directory: placed.directory, binary: placed.binary };
 }
 
+/** The loader as an install stages it, whose standard has the proxy for its front door. */
+function stagedLoader(folder: string): string {
+  const proxy = { baseUrlVariable: "ANTHROPIC_BASE_URL", placeholder: { variable: "ANTHROPIC_AUTH_TOKEN", authorizationPrefix: "Bearer " } };
+  mkdirSync(folder);
+  writeFileSync(join(folder, "host.json"), JSON.stringify({ kind: "host", id: HOST_ID, version: "1.0.0", runtime: "native", plugins: ["claude-code-proxy"], application: { id: "claude", label: "Claude Code", binary: "claude", proxy } }));
+  return folder;
+}
+
 function layOutHome(base: string, libraries: Readonly<Record<string, PlacedLibrary>>, installs: readonly Install[]): Promise<LaidOutHome> {
   const argument = {
     base,
@@ -59,6 +67,7 @@ function layOutHome(base: string, libraries: Readonly<Record<string, PlacedLibra
     installs: installs.map((install) => ({ manifest: install.manifest, entry_source: install.bundle, settings: install.settings })),
     libraries: [hintedLibrary("runtime", libraries.runtime!), hintedLibrary("forebay-library", libraries.forebay_library!)],
     holder: process.pid,
+    items: [stagedLoader(join(base, "..", "loader"))],
     layers: [{ language: LANGUAGE, runtime: "javascript" }, ...(installs.some(({ manifest }) => manifest.language === "c") ? [{ language: "c", runtime: "native" }] : [])],
   };
   return testingService().lay_out_home!({ argument }) as Promise<LaidOutHome>;

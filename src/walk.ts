@@ -5,6 +5,7 @@ import type { OwnService } from "./own-service.js";
 import { Relay } from "./relay.js";
 import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Provider, ProviderHandleAnswer, Report, Routing, SessionPlan, StepAnswer, StepArgument } from "./services.js";
 import type { ProxySettings } from "./settings.js";
+import type { Strangers } from "./strangers.js";
 import { ToldFirst } from "./told-first.js";
 import { writeBody } from "./wire.js";
 import { zoneAt } from "./zone.js";
@@ -23,6 +24,7 @@ export interface Walker {
   readonly switchedOff: () => Promise<ReadonlySet<string>>;
   /** The settings record with the model map as the user has it now. */
   readonly modelMap: () => Promise<unknown>;
+  readonly strangers: Strangers;
   readonly writeLog: (lines: readonly LogLine[]) => void;
   readonly passThrough: () => Promise<void>;
   readonly ownService: OwnService;
@@ -217,7 +219,19 @@ function toldIn(response: unknown, text: string, enums: Enums): unknown {
   return { ...given, content: [ToldFirst.block(text, enums.anthropic), ...(given.content ?? [])] };
 }
 
-function toldFirst({ told, walker }: Exchange): ToldFirst | undefined {
+/** What the user is told of a program that was turned away, when nothing of their own logins and keys is to be told. */
+function strangerToTell({ strangers, ownService }: Walker): Told | undefined {
+  const notice = strangers.noticeFor(ownService.window);
+  if (notice === undefined || !ownService.isReadInWindow()) return undefined;
+  const isDue = (): boolean => {
+    strangers.toldIn(ownService.window);
+    return true;
+  };
+  return { text: `${notice}\n\n`, isDue };
+}
+
+function toldFirst({ walker, ...exchange }: Exchange): ToldFirst | undefined {
+  const told = exchange.told ?? strangerToTell(walker);
   return told === undefined ? undefined : new ToldFirst(told.text, told.isDue, walker.enums.anthropic);
 }
 
@@ -225,7 +239,8 @@ function toldFirst({ told, walker }: Exchange): ToldFirst | undefined {
 async function answered(exchange: Exchange, provider: Provider, served: ProviderHandleAnswer): Promise<Report | undefined> {
   const { enums } = exchange.walker;
   if (served.kind === enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_RESPONSE) {
-    const response = exchange.told?.isDue() ? toldIn(served.response, exchange.told.text, enums) : served.response;
+    const told = exchange.told ?? strangerToTell(exchange.walker);
+    const response = told?.isDue() ? toldIn(served.response, told.text, enums) : served.response;
     const body = await exchange.walker.anthropic.encode_response({ argument: { response, shares_conversation: 1 } });
     writeBody(exchange.response, body.status, body.headers, body.bytes);
     return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_RESPONSE };
