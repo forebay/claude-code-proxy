@@ -7,7 +7,7 @@
       "account": "forebay"
     }
   ],
-  "description": "The Claude Code proxy: a weivel plugin that listens for Claude Code and asks forebay-library's C for every decision.",
+  "description": "Stands between Claude Code and the AI providers, and sends each request to the provider that serves the model.",
   "topics": [
     "ai",
     "ai-proxy",

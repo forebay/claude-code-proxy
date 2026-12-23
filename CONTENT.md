@@ -1,4 +1,37 @@
-The proxy Claude Code talks to. It is a weivel plugin that listens on `127.0.0.1` and asks forebay-library's C for
+It listens on this computer only, at `127.0.0.1`. When a provider fails or reaches its limit, it answers Claude Code
+with the reason or goes on with the next provider the user chose.
+
+## Part of
+
+- **spisor** installs and runs plugins for AI tools; its program `spisor-host` is in
+  [spisor/library](https://github.com/spisor/library).
+- **forebay** is the AI proxy built on it: a loader for each tool, a proxy for each tool, and the providers as plugins.
+  [claude-code-loader](https://github.com/forebay/claude-code-loader) starts Claude Code with this proxy in front, and
+  [forebay-library](https://github.com/forebay/forebay-library) makes the decisions.
+
+## State
+
+Not released, and nobody has it installed yet. The versions up to 2.2.0 on GitHub are an older, different program, and
+the npm package `claude-code-proxy` belongs to someone else.
+
+## Build and test
+
+You need Node.js 22 or newer, CMake, a C compiler and [naula](https://github.com/naula/naula), which checks out the
+other repositories at the commits `repo.json` names.
+
+```
+naula siblings
+npm ci --prefix siblings/typescript
+npm run build --prefix siblings/typescript
+npm ci
+npm test
+```
+
+## Reference
+
+The rest is for people who work on this repository or build on it.
+
+It is a weivel plugin that listens on `127.0.0.1` and asks forebay-library's C for
 every decision: whether a request is admitted, what it is, how its body reads, which provider serves it, what to do
 when one fails and how each reply is written. The plugin holds only the I/O and the order of the calls.
 
