@@ -53,6 +53,9 @@ capability by id through its context, and reads its settings and writes its log 
   Each provider call carries a random token, and the provider's `cancel` is called with it when the client goes away
   before `handle` answered or before the stream it answered was released, so the vendor's request ends at once: before
   the first byte, while `next` waits and between two events.
+  A provider's answer is reported with the account it came from, a failure too. When the step then asks for the provider's accounts, they
+  are handed over as the provider lists them, and the next step says which one the same request goes to. A provider that cannot
+  list them counts as having none, and the log says so.
 - `src/relay.ts`: a provider's stream through `anthropic.stream_encode`, one encoder per provider, and the error event
   C names when it fails after bytes went out; the stream is freed through the provider's `release_stream` when it
   offers one, a client going away included.
@@ -140,11 +143,13 @@ A model that was added a moment ago is not listed yet, so the first prompt after
 
 **A prompt that runs follows the map too.** Both are read again after each target that failed, which may take minutes: one the
 user took out by then gets nothing, their own login above all, and one they put in may be asked. No target is asked twice
-for one prompt, as a vendor may have done the work of a call that ended in a 504.
+for one prompt, as a vendor may have done the work of a call that ended in a 504. A limit that ends within five seconds is the
+exception: it is waited out once and the same account asked again, since any other has the whole conversation to read anew. The
+map counts again after the wait, and up to half a second is added by chance, so that many who wait do not ask at once.
 
 **A provider that cannot serve leaves the prompt to the next target** as one that is limited does: at a 401, 402, 403, 410, 502,
 503, 504 or 529, which a paused endpoint and a refused key are too. A 400 or 500 stays Claude Code's. A refused key is told in the
-answer of the next target, once in every window until it is taken, by the rules for the line of a refused login below. With no
+answer of the next target or account, naming its account, once in every window until it is taken, by the rules for the line of a refused login below. With no
 target left it is a 503 that says so: at a provider's 401 Claude Code would renew the user's own login and stop at `/login`.
 After a 410, which says that a model went, the providers are asked anew for theirs; with no target left the prompt then goes to
 what the map gives over the new list.
