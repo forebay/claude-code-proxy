@@ -72,6 +72,28 @@ describe("the catalog's reading of what the user chose", () => {
     catalog.release();
   });
 
+  it("tells routing the newest one last, so a prompt sent right after a choice never goes by the one before", async () => {
+    const answers: ((choice: { settings: { routing: unknown } }) => void)[] = [];
+    const told: unknown[] = [];
+    const routing = heldRouting([], { count: 0 });
+    routing.catalog_event = async ({ argument }) => (told.push(argument.settings), NOTHING_ANSWER);
+    const catalog = await Catalog.opened({ providers: () => [], pluginOf: () => undefined, routing, enums: ENUMS, profile: {} as RoutingProfile, settings: { routing: {} }, modelMap: () => new Promise((resolve) => answers.push(resolve)), switchedOff: NOTHING_SWITCHED_OFF, writeLog: () => undefined, now: () => 0 });
+    const asked = async (): Promise<void> => {
+      await catalog.follow();
+      await catalog.standing();
+    };
+    const chosen = { routing: { modelMap: { opus: [{ provider: "alpha", model: "m" }] } } };
+    const [before, after] = [asked(), asked()];
+
+    answers[1]!({ settings: chosen });
+    await after;
+    answers[0]!({ settings: { routing: {} } });
+    await before;
+
+    expect(told).toEqual([chosen, chosen]);
+    catalog.release();
+  });
+
   it("has a stop wait for the one that still runs, which else holds its files open after the end", async () => {
     let answer: (ids: ReadonlySet<string>) => void = () => undefined;
     const catalog = await Catalog.opened({ providers: () => [], pluginOf: () => undefined, routing: heldRouting([], { count: 0 }), enums: ENUMS, profile: {} as RoutingProfile, settings: { routing: {} }, modelMap: NOTHING_MAPPED, switchedOff: () => new Promise((resolve) => (answer = resolve)), writeLog: () => undefined, now: () => 0 });

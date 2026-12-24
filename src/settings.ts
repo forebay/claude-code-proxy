@@ -65,7 +65,7 @@ export function modelMapReader(session: Session, { record }: ProxySettings, warn
     const { json, unread } = await session.setting({ argument: { key: ROUTING } });
     if (call < taken) return current;
     taken = call;
-    if (unread && unread !== warned) warn(`${unread}, so the models stay chosen as they were`);
+    if (unread && unread !== warned) warn(`${unread}; until then the models stay chosen as they were`);
     warned = unread ?? undefined;
     current = unread ? { settings: current.settings, unread } : { settings: { routing: withMap(record.routing, json ? JSON.parse(json) : {}) } };
     return current;

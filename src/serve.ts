@@ -98,11 +98,21 @@ function answeredHere(proxy: Proxy, incoming: IncomingMessage, answerHere: NonNu
   return { headers: pairsOf(incoming.headers), model: null, passThrough: false, operation: proxy.enums.routing.forebay_operation.FOREBAY_OPERATION_ANSWERED_HERE, answerHere };
 }
 
+/** The model a body C cannot read asks for, null for one that names none; a NUL, which C takes in no text, is left out of it. */
+function modelNamedIn(body: Buffer): string | null {
+  try {
+    const { model } = JSON.parse(body.toString("utf8")) as { model?: unknown };
+    return typeof model === "string" ? model.replaceAll("\0", "") : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The request as the walk takes it, one whose body C cannot read answered with the reply of C's decode. */
 async function decoded(proxy: Proxy, incoming: IncomingMessage, body: Buffer, response: ServerResponse, operation: number): Promise<Request> {
   const answer = await proxy.anthropic.decode_request({ argument: { bytes: body, headers: pairsOf(incoming.headers), shares_conversation: 1 } });
   if (answer.request === undefined) {
-    return answeredHere(proxy, incoming, () => envelope(proxy, response, answer.status, answer.reply_kind, answer.message!));
+    return { ...answeredHere(proxy, incoming, () => envelope(proxy, response, answer.status, answer.reply_kind, answer.message!)), model: modelNamedIn(body) };
   }
   return { ir: answer.request, headers: answer.forwarded_headers, model: answer.request.model, passThrough: false, operation };
 }
