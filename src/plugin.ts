@@ -142,17 +142,17 @@ async function started(context: PluginContext): Promise<Running> {
     proxy.port = await listening(routing, settings, server);
   } catch (error) {
     unwatch();
-    catalog.release();
+    await catalog.release();
     throw error;
   }
   return { server, catalog, unwatch, strangers: proxy.strangers };
 }
 
-function stopped(stopping: Running): Promise<void> {
+async function stopped(stopping: Running): Promise<void> {
   stopping.unwatch();
-  stopping.catalog.release();
+  await stopping.catalog.release();
   stopping.strangers.summed();
-  return new Promise((resolve) => {
+  await new Promise<void>((resolve) => {
     stopping.server.close(() => resolve());
     stopping.server.closeAllConnections();
   });
