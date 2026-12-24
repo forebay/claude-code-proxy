@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
-import { messageOf } from "./error-message.js";
+import { messageOf, UNKNOWN_ANSWER } from "./error-message.js";
 import type { OwnService } from "./own-service.js";
 import { Relay } from "./relay.js";
 import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Connector, ConnectorHandleAnswer, Report, Routing, SessionPlan, StepAnswer, StepArgument } from "./services.js";
@@ -214,7 +214,7 @@ async function called(exchange: Exchange, answer: StepAnswer): Promise<Report | 
   if (typeof connector === "string") return { kind: exchange.walker.enums.routing.forebay_report_kind.FOREBAY_REPORT_UNASKED, message: connector };
   return underToken(exchange, connector, async (token) => {
     const served = await handled(exchange, connector, answer, token);
-    const report = await answered(exchange, connector, served);
+    const report = await answered(exchange, connector, served, token);
     return report === undefined || typeof served.account !== "string" ? report : { ...report, account: served.account };
   });
 }
@@ -263,7 +263,7 @@ function toTell({ walker, told }: Exchange): Told[] {
 }
 
 /** Hands the client what the provider served, a stream to its end and released. */
-async function answered(exchange: Exchange, connector: Connector, served: ConnectorHandleAnswer): Promise<Report | undefined> {
+async function answered(exchange: Exchange, connector: Connector, served: ConnectorHandleAnswer, token: bigint): Promise<Report | undefined> {
   const { enums } = exchange.walker;
   if (served.kind === enums.connector.forebay_connector_handle_kind.FOREBAY_CONNECTOR_HANDLE_RESPONSE) {
     const told = dueOf(toTell(exchange));
@@ -278,9 +278,9 @@ async function answered(exchange: Exchange, connector: Connector, served: Connec
     return failureReport(served.failure!, enums);
   }
   if (served.kind === enums.connector.forebay_connector_handle_kind.FOREBAY_CONNECTOR_HANDLE_STREAM) {
-    return exchange.relay.relayed(connector, served.stream, new ToldFirst(toTell(exchange), enums.anthropic));
+    return exchange.relay.relayed(connector, served.stream, token, new ToldFirst(toTell(exchange), enums.anthropic));
   }
-  return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_THROWN, message: served.message ?? null };
+  return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_THROWN, message: served.message ?? UNKNOWN_ANSWER };
 }
 
 async function rateLimited(exchange: Exchange, answer: StepAnswer): Promise<void> {

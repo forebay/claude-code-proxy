@@ -5,7 +5,7 @@ with the reason or goes on with the next provider the user chose.
 
 - **spisor** installs and runs plugins for AI tools; its program `spisor-host` is in
   [spisor/library](https://github.com/spisor/library).
-- **forebay** is the AI proxy built on it: a loader for each tool, a proxy for each tool, and a connector for each provider.
+- **forebay** is the AI proxy built on it: a loader for each tool, a proxy for each tool, and connectors, which reach the providers.
   [claude-code-loader](https://github.com/forebay/claude-code-loader) starts Claude Code with this proxy in front, and
   [forebay-library](https://github.com/forebay/forebay-library) makes the decisions.
 

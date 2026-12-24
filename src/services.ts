@@ -356,7 +356,7 @@ export interface ConnectorNextAnswer {
 export interface Connector {
   models(input: Record<string, never>): Promise<CatalogProvider>;
   handle(input: { argument: { request: unknown; headers: readonly Pair[]; token: bigint; account?: string } }): Promise<ConnectorHandleAnswer>;
-  next(input: { stream: unknown }): Promise<ConnectorNextAnswer>;
+  next(input: { stream: unknown; argument: { token: bigint } }): Promise<ConnectorNextAnswer>;
   cancel(input: { argument: { token: bigint } }): Promise<unknown>;
   accounts(input: { argument: { model: string } }): Promise<{ accounts: readonly ProviderAccount[] }>;
   release_stream?(input: { stream: unknown }): unknown;

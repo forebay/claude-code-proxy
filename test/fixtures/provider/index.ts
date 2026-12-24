@@ -254,6 +254,9 @@ export default {
         probe.cancelledTokens.push(token);
         waiting.get(token)?.();
       },
+      cancel_next(input: { argument: { token: bigint } }) {
+        return this.cancel(input);
+      },
       release_stream(input: { stream: Stream }) {
         probe.released += 1;
         if (input.stream.reading) probe.releasedWhileReading += 1;
