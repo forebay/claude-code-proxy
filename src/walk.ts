@@ -50,8 +50,13 @@ interface Exchange {
   session?: SessionPlan;
   failureBody?: string;
   /** What the user is to read before the answer, by the kind of its notice, unless another answer began with it by then. */
-  readonly told: Map<number, Told>;
+  readonly told: Map<number | string, Told>;
+  /** The account whose failure was reported last, which a notice of a refused key is about. */
+  failedAccount?: string | undefined;
 }
+
+/** With what the user picks another model in Claude Code, which keeps the pick for new windows too. */
+const PICK_MODEL = "/model";
 
 function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArgument {
   const { settings, servedBy } = exchange.walker;
@@ -67,6 +72,7 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
     refreshed: exchange.refreshed ? 1 : 0,
     interface_command: settings.interfaceCommand,
     own_service: exchange.walker.ownService.argumentFor(exchange.request.model),
+    pick_model: PICK_MODEL,
     ...(before === undefined ? {} : { served_by: before }),
     ...(exchange.session === undefined ? {} : { session: exchange.session }),
     ...(walk === undefined ? {} : { walk }),
@@ -82,24 +88,25 @@ function mayRenew({ ir }: Request): boolean {
   return ir?.stream === 1;
 }
 
-/** What tells a provider's model apart from the same one at another provider. */
-function targetOf({ provider, model }: StepAnswer): string {
-  return JSON.stringify([provider, model]);
+/** What tells the key a provider's model was asked with apart from any other. */
+function keyOf({ provider, model }: StepAnswer, account: string | undefined): string {
+  return JSON.stringify([provider, model, account ?? null]);
 }
 
 /**
  * Notes what the user is told of a refused login, of the refused key for what the step before `called`, or of a window opened
  * without the login, only in a window, where nothing else tells of it: a program that reads the answer has the log alone.
  */
-function noteToTell({ walker, told }: Exchange, { notices }: StepAnswer, called: StepAnswer | undefined): void {
+function noteToTell({ walker, told, failedAccount }: Exchange, { notices }: StepAnswer, called: StepAnswer | undefined): void {
   const kinds = walker.enums.routing.forebay_notice_kind;
+  const refusedKey = keyOf(called ?? {} as StepAnswer, failedAccount);
   const isDue = new Map([
     [kinds.FOREBAY_NOTICE_LOGIN_REFUSED, () => walker.ownService.tellsRefusal()],
-    [kinds.FOREBAY_NOTICE_KEY_REFUSED, () => walker.ownService.tellsKeyRefusal(targetOf(called!))],
+    [kinds.FOREBAY_NOTICE_KEY_REFUSED, () => walker.ownService.tellsKeyRefusal(refusedKey)],
     [kinds.FOREBAY_NOTICE_LOGIN_MISSING, () => walker.ownService.tellsMissingLogin()],
   ]);
   for (const { kind, text } of notices) {
-    if (isDue.has(kind) && walker.ownService.isReadInWindow()) told.set(kind, { text: `${text}\n\n`, isDue: isDue.get(kind)! });
+    if (isDue.has(kind) && walker.ownService.isReadInWindow()) told.set(kind === kinds.FOREBAY_NOTICE_KEY_REFUSED ? refusedKey : kind, { text: `${text}\n\n`, isDue: isDue.get(kind)! });
   }
 }
 
@@ -108,6 +115,7 @@ async function stepped(exchange: Exchange, previous?: StepAnswer, report?: Repor
   exchange.walker.writeLog(answer.log);
   if (answer.has_rest_until === 1) exchange.walker.ownService.rested(exchange.request.model, answer.rest_until!);
   if (answer.is_login_refused === 1 && mayRenew(exchange.request)) exchange.walker.ownService.refused();
+  if (report !== undefined && report.accounts === undefined) exchange.failedAccount = report.account;
   noteToTell(exchange, answer, previous);
   return answer;
 }
@@ -118,7 +126,7 @@ function noteServed(exchange: Exchange, answer: StepAnswer, report: Report): voi
   if (typeof answer.provider !== "string") return;
   if (report.kind !== FOREBAY_REPORT_RESPONSE && report.kind !== FOREBAY_REPORT_STREAMED) return;
   exchange.walker.servedBy.set(exchange.request.model ?? "", answer.provider);
-  exchange.walker.ownService.keyTaken(targetOf(answer));
+  exchange.walker.ownService.keyTaken(keyOf(answer, report.account));
 }
 
 function drawnToken(): bigint {
@@ -170,9 +178,10 @@ async function underToken<Answer>(exchange: Exchange, provider: Provider, call: 
   }
 }
 
-async function handled(exchange: Exchange, provider: Provider, request: Record<string, unknown>, token: bigint): Promise<ProviderHandleAnswer> {
+async function handled(exchange: Exchange, provider: Provider, answer: StepAnswer, token: bigint): Promise<ProviderHandleAnswer> {
+  const account = typeof answer.account === "string" ? { account: answer.account } : {};
   try {
-    return await provider.handle({ argument: { request, headers: exchange.request.headers, token } });
+    return await provider.handle({ argument: { request: requestFor(exchange, answer), headers: exchange.request.headers, token, ...account } });
   } catch (error) {
     return { kind: exchange.walker.enums.provider.forebay_provider_handle_kind.FOREBAY_PROVIDER_HANDLE_THROWN, message: messageOf(error) };
   }
@@ -184,11 +193,47 @@ function failureReport(failure: NonNullable<ProviderHandleAnswer["failure"]>, en
   return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_FAILURE, status, now: Date.now(), ...Object.fromEntries(given) };
 }
 
-/** Calls the provider step named, or reports why it is not asked; undefined once the client went away. */
+/** The most a wait is longer than step says, by chance, so that many who wait for one account do not ask it at once. */
+const SPREAD_MILLISECONDS = 500;
+
+/** Sleeps as long as step says and a little more; undefined once the client went away, which ends the sleep. */
+async function waited({ signal, walker }: Exchange, { wait_milliseconds: named }: StepAnswer): Promise<Report | undefined> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, named! + Math.random() * SPREAD_MILLISECONDS);
+    signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+  });
+  return signal.aborted ? undefined : { kind: walker.enums.routing.forebay_report_kind.FOREBAY_REPORT_WAITED };
+}
+
+/**
+ * Calls the provider step named, or reports why it is not asked; undefined once the client went away. The report names the
+ * account the provider served on.
+ */
 async function called(exchange: Exchange, answer: StepAnswer): Promise<Report | undefined> {
   const provider = exchange.walker.catalog.whoOffers(answer.provider!, answer.model!);
   if (typeof provider === "string") return { kind: exchange.walker.enums.routing.forebay_report_kind.FOREBAY_REPORT_UNASKED, message: provider };
-  return underToken(exchange, provider, async (token) => answered(exchange, provider, await handled(exchange, provider, requestFor(exchange, answer), token)));
+  return underToken(exchange, provider, async (token) => {
+    const served = await handled(exchange, provider, answer, token);
+    const report = await answered(exchange, provider, served);
+    return report === undefined || typeof served.account !== "string" ? report : { ...report, account: served.account };
+  });
+}
+
+/**
+ * Asks the provider step named for its accounts.
+ * @implNote One that cannot tell them is reported to have none, so the walk goes on as it does past the last of them.
+ */
+async function listed(exchange: Exchange, answer: StepAnswer): Promise<Report> {
+  const kind = exchange.walker.enums.routing.forebay_report_kind.FOREBAY_REPORT_ACCOUNTS;
+  try {
+    const provider = exchange.walker.catalog.whoOffers(answer.provider!, answer.model!);
+    if (typeof provider === "string") return { kind, accounts: [] };
+    const { accounts } = await provider.accounts({ argument: { model: answer.model! } });
+    return { kind, accounts };
+  } catch (error) {
+    exchange.walker.writeLog([{ level: exchange.walker.enums.routing.forebay_log_level.FOREBAY_LOG_WARN, message: `${answer.provider} could not list its accounts: ${messageOf(error)}` }]);
+    return { kind, accounts: [] };
+  }
 }
 
 /** What a provider answers for a model it listed and no longer offers. */
@@ -285,6 +330,10 @@ async function performed(exchange: Exchange, answer: StepAnswer): Promise<Report
       return undefined;
     case step.FOREBAY_STEP_CALL_PROVIDER:
       return called(exchange, answer);
+    case step.FOREBAY_STEP_WAIT:
+      return waited(exchange, answer);
+    case step.FOREBAY_STEP_LIST_ACCOUNTS:
+      return listed(exchange, answer);
     case step.FOREBAY_STEP_CALL_OWN_SERVICE:
       return exchange.walker.ownService.asked();
     case step.FOREBAY_STEP_ANSWER_OWN_SERVICE:

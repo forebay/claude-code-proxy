@@ -68,13 +68,19 @@ function modelIdOf(lookup: string): string | undefined {
   }
 }
 
+/** Whether the provider is there and no longer offers the model, so that a message passes it over. */
+function isWithdrawn(catalog: Snapshot["catalog"], name: string | null, id: string): boolean {
+  const named = catalog.filter(({ provider }) => provider === name);
+  return named.length > 0 && !named.some(({ models }) => (models ?? []).some((model) => model.id === id));
+}
+
 /**
  * The model C's routing would answer a request for `id` with, as a listing tells it; undefined when none would, or the
  * application's own service, whose models are not known here.
  */
 async function answeringModel(proxy: Proxy, { slots, catalog, listed }: Snapshot, id: string): Promise<CatalogModel | undefined> {
   const { chain } = await proxy.routing.resolve({ argument: { profile: proxy.settings.profile, slots, providers: catalog, requested_model: id } });
-  const [first] = chain;
+  const first = chain.find(({ provider, model }) => model === null || !isWithdrawn(catalog, provider, model));
   if (first === undefined || first.model === null) return undefined;
   return listed.find((model) => model.id === first.model) ?? { id: first.model, name: first.name! };
 }
@@ -98,11 +104,21 @@ function answeredHere(proxy: Proxy, incoming: IncomingMessage, answerHere: NonNu
   return { headers: pairsOf(incoming.headers), model: null, passThrough: false, operation: proxy.enums.routing.forebay_operation.FOREBAY_OPERATION_ANSWERED_HERE, answerHere };
 }
 
+/** The model a body C cannot read asks for, null for one that names none; a NUL, which C takes in no text, is left out of it. */
+function modelNamedIn(body: Buffer): string | null {
+  try {
+    const { model } = JSON.parse(body.toString("utf8")) as { model?: unknown };
+    return typeof model === "string" ? model.replaceAll("\0", "") : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The request as the walk takes it, one whose body C cannot read answered with the reply of C's decode. */
 async function decoded(proxy: Proxy, incoming: IncomingMessage, body: Buffer, response: ServerResponse, operation: number): Promise<Request> {
   const answer = await proxy.anthropic.decode_request({ argument: { bytes: body, headers: pairsOf(incoming.headers), shares_conversation: 1 } });
   if (answer.request === undefined) {
-    return answeredHere(proxy, incoming, () => envelope(proxy, response, answer.status, answer.reply_kind, answer.message!));
+    return { ...answeredHere(proxy, incoming, () => envelope(proxy, response, answer.status, answer.reply_kind, answer.message!)), model: modelNamedIn(body) };
   }
   return { ir: answer.request, headers: answer.forwarded_headers, model: answer.request.model, passThrough: false, operation };
 }

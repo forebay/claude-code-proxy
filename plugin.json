@@ -2,7 +2,7 @@
   "api": 1,
   "importName": "claude-code-proxy",
   "id": "claude-code-proxy",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "language": "typescript",
   "entry": "dist/plugin.js",
   "bundle": {
@@ -51,6 +51,7 @@
       "type": "structured",
       "layer": "portable",
       "advanced": true,
+      "remembered": true,
       "label": "Model map: each tier's chain of providers' models and your own login",
       "shape": {"record": {"list": {"any": [{"fields": {"ownLogin": "on"}, "required": ["ownLogin"]}, {"fields": {"provider": "non-empty-text", "model": "non-empty-text", "name": "text"}, "required": ["provider", "model"]}]}}}
     }

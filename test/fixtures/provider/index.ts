@@ -43,6 +43,21 @@ interface Probe {
   readonly handledTokens: bigint[];
   readonly cancelledTokens: bigint[];
   readonly handledMaxTokens: (bigint | number | null)[];
+  /** The account each call was to be served on, null for one that left the pick to the provider. */
+  readonly handledAccounts: (string | null)[];
+  /** The models its accounts were asked for. */
+  readonly listedFor: string[];
+  readonly handledModels: string[];
+}
+
+/** One of the provider's accounts, from its setting `accounts`: `a=rate-limited,b=stream`, each answering in its own mode. */
+interface Account {
+  readonly id: string;
+  readonly mode: string;
+}
+
+function accountsIn(setting: string | undefined): Account[] {
+  return (setting ?? "").split(",").filter(Boolean).map((one) => ({ id: one.split("=")[0]!, mode: one.split("=")[1]! }));
 }
 
 const TEXT = 1;
@@ -85,6 +100,21 @@ function stream(events: object[], failure: string | undefined, more: Partial<Str
   return { kind: STREAM, stream: { token: 0n, hangs: false, eventMilliseconds: 0, events, failure, hangMilliseconds: 0, reading: false, ...more } satisfies Stream };
 }
 
+/** Limited for a second at its first call, as by a limit per minute that is all but over. */
+function brieflyLimited(calls: number, name: string, request: { model: string }, token: bigint): object {
+  if (calls > 1) return handled("stream", name, request, token);
+  return { kind: FAILURE, failure: { status: 429, headers: [{ name: "retry-after", value: "1" }], body: `{"limited":"${name}"}` } };
+}
+
+/**
+ * An account whose limit of a moment is followed by a long one: the first call that names it meets that limit, and any later
+ * is refused from the provider's own notes, which name no account.
+ */
+function limitedAgain(named: number, name: string): { readonly answer: object; readonly isNamed: boolean } {
+  const headers = [{ name: "retry-after", value: named === 0 ? "1" : "20" }];
+  return { answer: { kind: FAILURE, failure: { status: 429, headers, body: `{"limited":"${name}"}` } }, isNamed: named < 2 };
+}
+
 function handled(mode: string, name: string, request: { model: string }, token: bigint): object {
   if (mode === "plain") {
     return { kind: RESPONSE, response: { id: "msg_test", model: request.model, stop_reason: "end_turn", content: [{ kind: 1, text: `served by ${name}` }] } };
@@ -125,6 +155,13 @@ async function cancelledWhile(waiting: Map<bigint, () => void>, token: bigint): 
   return cancelled;
 }
 
+/** What a mode such as late-503 answers with, once the test has turned the provider to another. */
+async function lateMode(now: () => string): Promise<string> {
+  const late = now();
+  while (now() === late) await waited(5);
+  return late.slice("late-".length);
+}
+
 async function hungUntilCancelled(waiting: Map<bigint, () => void>, token: bigint, name: string): Promise<object> {
   const cancelled = await cancelledWhile(waiting, token);
   return { kind: THROWN, message: cancelled ? `${name} was cancelled` : `${name} was never cancelled` };
@@ -162,8 +199,9 @@ export default {
     const output = await optionalText(config, "output");
     const window = await optionalText(config, "context");
     const limits = { ...(window === undefined ? {} : { has_context: 1, context: Number(window) }), ...(output === undefined ? {} : { has_output: 1, output: Number(output) }) };
+    const accounts = accountsIn(await optionalText(config, "accounts"));
     let offered: readonly string[] | undefined;
-    const probe: Probe = { end: () => end(implementation), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [] };
+    const probe: Probe = { end: () => end(implementation), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [], handledAccounts: [], listedFor: [], handledModels: [] };
     const waiting = new Map<bigint, () => void>();
     let asks = 0;
     context.services.register(context.service(`${await text(config, "plugin")}:probe`), probe);
@@ -181,14 +219,31 @@ export default {
         const models = asks < emptyUntilAsk ? [] : ids.map((one) => ({ id: one, name: one, ...limits }));
         return { provider: { provider: name, models, has_ranking: 0, default_model: model } };
       },
-      async handle(input: { argument: { request: { model: string; has_max_tokens?: number; max_tokens?: bigint | number }; token: bigint } }) {
-        const { request, token } = input.argument;
+      async handle(input: { argument: { request: { model: string; has_max_tokens?: number; max_tokens?: bigint | number }; token: bigint; account?: string | null } }) {
+        const { request, token, account } = input.argument;
+        probe.handledAccounts.push(account ?? null);
         probe.handledTokens.push(token);
+        probe.handledModels.push(request.model);
         probe.handledMaxTokens.push(request.has_max_tokens === 1 ? request.max_tokens ?? null : null);
         if (offered !== undefined && !offered.includes(request.model)) return handled("410", name, request, token);
+        if (accounts.length > 0) {
+          const asked = accounts.find(({ id }) => id === (account ?? accounts[0]!.id))!;
+          if (asked.mode === "limited-again") {
+            const { answer, isNamed } = limitedAgain(probe.handledAccounts.filter((one) => one === asked.id).length, name);
+            return { ...answer, ...(isNamed ? { account: asked.id } : {}) };
+          }
+          const served = asked.mode === "briefly-limited" ? brieflyLimited(probe.handledTokens.length, `${name} on ${asked.id}`, request, token) : handled(asked.mode, `${name} on ${asked.id}`, request, token);
+          return { ...served, account: asked.id };
+        }
+        if (mode.startsWith("late-")) return handled(await lateMode(() => mode), name, request, token);
         if (mode === "hang-handle") return hungUntilCancelled(waiting, token, name);
         if (mode === "limited-once") return handled(probe.handledTokens.length === 1 ? "rate-limited" : "stream", name, request, token);
         return handled(mode, name, request, token);
+      },
+      async accounts(input: { argument: { model: string } }) {
+        probe.listedFor.push(input.argument.model);
+        if (mode === "accounts-unreadable") throw new Error(`${name} cannot read its accounts`);
+        return { accounts: accounts.map(({ id }) => ({ id, kind: null, available: 1, knows_available_at: 0, available_at: 0 })) };
       },
       next(input: { stream: Stream }) {
         return next(waiting, input.stream);

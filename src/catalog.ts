@@ -1,5 +1,6 @@
 import { messageOf } from "./error-message.js";
 import type { CatalogEventAnswer, CatalogEventArgument, CatalogModel, CatalogProvider, CatalogTimer, Handle, LogLine, Provider, Routing, RoutingEnums, RoutingProfile, Slot } from "./services.js";
+import type { Choice } from "./settings.js";
 
 /** What routing reads of the providers as the catalog stands. */
 export interface Snapshot {
@@ -17,9 +18,9 @@ export interface CatalogOptions {
   readonly routing: Routing;
   readonly enums: RoutingEnums;
   readonly profile: RoutingProfile;
-  readonly settings: unknown;
-  /** The settings record with the model map as the user has it now. */
-  readonly modelMap: () => Promise<unknown>;
+  readonly settings: Choice["settings"];
+  /** What the user chose, as it stands now. */
+  readonly modelMap: () => Promise<Choice>;
   /** The plugins the user switched off by now. */
   readonly switchedOff: () => Promise<ReadonlySet<string>>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
@@ -81,7 +82,7 @@ export class Catalog {
   /** What each plugin's provider answered last, by whose name the user's map knows it. */
   readonly #offers = new Map<string, Offer>();
   #withheld: ReadonlySet<string> = new Set();
-  #settings: unknown;
+  #choice: Choice;
   #begunReading = 0;
   #takenReading = 0;
   readonly #readings = new Set<Promise<void>>();
@@ -91,7 +92,7 @@ export class Catalog {
 
   private constructor(options: CatalogOptions, handle: Handle) {
     this.#options = options;
-    this.#settings = options.settings;
+    this.#choice = { settings: options.settings };
     this.#handle = handle;
   }
 
@@ -120,6 +121,7 @@ export class Catalog {
    * @implNote Requests share the catalog, so of two readings at once the one begun later counts, whichever ends first.
    */
   async follow(): Promise<void> {
+    this.#refuseOnceReleased();
     const reading = this.#readChoice();
     this.#readings.add(reading);
     await reading.finally(() => this.#readings.delete(reading));
@@ -127,11 +129,11 @@ export class Catalog {
 
   async #readChoice(): Promise<void> {
     const reading = (this.#begunReading += 1);
-    const [withheld, settings] = await Promise.all([this.#options.switchedOff(), this.#options.modelMap()]);
+    const [withheld, choice] = await Promise.all([this.#options.switchedOff(), this.#options.modelMap()]);
     if (reading < this.#takenReading) return;
     this.#takenReading = reading;
     this.#withheld = withheld;
-    this.#settings = settings;
+    this.#choice = choice;
   }
 
   /** The name the plugin's provider goes by, which it may have chosen freely, or the plugin's id while it answered none. */
@@ -141,14 +143,14 @@ export class Catalog {
 
   /**
    * The provider to ask for the model of the one that goes by `name`, or why nobody is, as the beginning of a sentence.
-   * @implNote Of two plugins of one name each is asked for what it alone offers, one that is withheld counted too, so that
-   * neither gets what the user sends the other.
+   * @implNote A plugin is asked only for a model it lists, also when it alone goes by the name: another of that name may not
+   * have answered yet. One that is withheld counts too, so that neither of two gets what the user sends the other.
    */
   whoOffers(name: string, model: string): Provider | string {
     const named = this.#options.providers().filter((provider) => this.#offerOf(provider)?.name === name);
-    const [first, second] = named.length > 1 ? named.filter((provider) => this.#offerOf(provider)!.models.has(model)) : named;
+    const [first, second] = named.filter((provider) => this.#offerOf(provider)!.models.has(model));
     if (second !== undefined) return `the plugins ${this.#options.pluginOf(first!)} and ${this.#options.pluginOf(second)} both offer ${model} as ${name}`;
-    if (first === undefined) return named.length > 1 ? `no plugin that goes by ${name} offers ${model}` : `the provider ${name} is not running any more`;
+    if (first === undefined) return named.length > 0 ? `the provider ${name} does not offer ${model}` : `the provider ${name} is not running any more`;
     return this.#isWithheld(first) ? `the provider ${name} was switched off` : first;
   }
 
@@ -174,6 +176,10 @@ export class Catalog {
   async release(): Promise<void> {
     if (!this.#released) this.#end();
     await Promise.allSettled(this.#readings);
+  }
+
+  #refuseOnceReleased(): void {
+    if (this.#released) throw new Error("the catalog was released, so the proxy is stopping");
   }
 
   #end(): void {
@@ -215,7 +221,7 @@ export class Catalog {
   }
 
   async #read(): Promise<Snapshot> {
-    if (this.#released) throw new Error("the catalog was released, so the proxy is stopping");
+    this.#refuseOnceReleased();
     const read = await this.#options.routing.catalog_read({ argument: { catalog: this.#handle } });
     read.implementations.forEach((implementation, index) => {
       const provider = this.#byName.get(implementation);
@@ -236,7 +242,7 @@ export class Catalog {
     let answer: CatalogEventAnswer;
     try {
       const isRead = kind === this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_READ;
-      answer = await this.#event({ kind, implementations: this.#offered(), ...(isRead ? { settings: this.#settings } : {}) });
+      answer = await this.#event({ kind, implementations: this.#offered(), ...(isRead ? this.#told() : {}) });
     } catch (error) {
       this.#warn(error);
       return undefined;
@@ -245,6 +251,12 @@ export class Catalog {
     const waited = answer.wait_round === 0 ? Promise.resolve() : this.#waitedOn(answer.wait_round);
     this.#acted(answer);
     return { waited };
+  }
+
+  /** What a read tells routing of the user's choice. */
+  #told(): Pick<EventFacts, "settings" | "settings_unread"> {
+    const { settings, unread } = this.#choice;
+    return unread === undefined ? { settings } : { settings, settings_unread: unread };
   }
 
   #event(facts: EventFacts): Promise<CatalogEventAnswer> {

@@ -83,9 +83,9 @@ export class OwnMemory {
     return tellsOnce(this.#told, login, window);
   }
 
-  /** Whether this window is to be told now that the key for the target is refused, which it is once until the key is taken. */
-  tellsKeyRefusal(target: string, window: string | undefined): boolean {
-    return tellsOnce(this.#toldOfKey, target, window);
+  /** Whether this window is to be told now that the key is refused, which it is once until the key is taken. */
+  tellsKeyRefusal(key: string, window: string | undefined): boolean {
+    return tellsOnce(this.#toldOfKey, key, window);
   }
 
   /** Whether this window is to be told now that it cannot use the login, which it is once. */
@@ -95,8 +95,8 @@ export class OwnMemory {
     return tells;
   }
 
-  keyTaken(target: string): void {
-    this.#toldOfKey.delete(target);
+  keyTaken(key: string): void {
+    this.#toldOfKey.delete(key);
   }
 
   /** The refused logins of a window, none for a request that names no window. */
