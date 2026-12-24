@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
 import { messageOf } from "./error-message.js";
-import type { Anthropic, Body, Enums, Handle, Provider, ProviderEnums, ProviderNextAnswer, Report } from "./services.js";
+import type { Anthropic, Body, Enums, Handle, Connector, ConnectorEnums, ConnectorNextAnswer, Report } from "./services.js";
 import type { ToldFirst } from "./told-first.js";
 import { headersOf } from "./wire.js";
 
@@ -27,18 +27,18 @@ export class Relay {
    * @implNote A stream is read by one thread at a time, so once the client went away the stream is released only
    * after the `next` still running on it has settled, which the cancelled call makes soon, and no `next` follows.
    */
-  async relayed(provider: Provider, stream: unknown, told?: ToldFirst): Promise<Report | undefined> {
-    let pending: Promise<ProviderNextAnswer> | undefined;
+  async relayed(connector: Connector, stream: unknown, told?: ToldFirst): Promise<Report | undefined> {
+    let pending: Promise<ConnectorNextAnswer> | undefined;
     try {
       this.#encoder ??= await this.#anthropic.stream_encoder_open({});
       while (!this.#signal.aborted) {
-        pending = nextOf(provider, stream, this.#enums.provider);
+        pending = nextOf(connector, stream, this.#enums.connector);
         const next = await this.#unlessGone(pending);
         if (next === undefined) return undefined;
         pending = undefined;
-        if (next.kind === this.#enums.provider.forebay_provider_next_kind.FOREBAY_PROVIDER_NEXT_EVENT) {
+        if (next.kind === this.#enums.connector.forebay_connector_next_kind.FOREBAY_CONNECTOR_NEXT_EVENT) {
           await this.#written((encoder) => this.#anthropic.stream_encode({ argument: { encoder, events: told?.before(next.event) ?? [next.event], shares_conversation: 1 } }));
-        } else if (next.kind === this.#enums.provider.forebay_provider_next_kind.FOREBAY_PROVIDER_NEXT_END) {
+        } else if (next.kind === this.#enums.connector.forebay_connector_next_kind.FOREBAY_CONNECTOR_NEXT_END) {
           await this.#written((encoder) => this.#anthropic.stream_encode_finish({ argument: { encoder, events: [], shares_conversation: 1 } }));
           this.#response.end();
           return { kind: this.#enums.routing.forebay_report_kind.FOREBAY_REPORT_STREAMED };
@@ -50,7 +50,7 @@ export class Relay {
       return undefined;
     } finally {
       await pending;
-      await released(provider, stream);
+      await released(connector, stream);
     }
   }
 
@@ -70,7 +70,7 @@ export class Relay {
   }
 
   /** What `pending` answers, or undefined as soon as the client went away. */
-  async #unlessGone(pending: Promise<ProviderNextAnswer>): Promise<ProviderNextAnswer | undefined> {
+  async #unlessGone(pending: Promise<ConnectorNextAnswer>): Promise<ConnectorNextAnswer | undefined> {
     let abandon = (): void => undefined;
     const gone = new Promise<undefined>((resolve) => (abandon = () => resolve(undefined)));
     this.#signal.addEventListener("abort", abandon, { once: true });
@@ -105,15 +105,15 @@ export class Relay {
   }
 }
 
-function nextOf(provider: Provider, stream: unknown, enums: ProviderEnums): Promise<ProviderNextAnswer> {
-  return provider.next({ stream }).catch((error: unknown) => ({ kind: enums.forebay_provider_next_kind.FOREBAY_PROVIDER_NEXT_FAILURE, failure: messageOf(error) }));
+function nextOf(connector: Connector, stream: unknown, enums: ConnectorEnums): Promise<ConnectorNextAnswer> {
+  return connector.next({ stream }).catch((error: unknown) => ({ kind: enums.forebay_connector_next_kind.FOREBAY_CONNECTOR_NEXT_FAILURE, failure: messageOf(error) }));
 }
 
 /** Frees the stream through the contract's `release_stream` when the provider offers it, or a handle's own release. */
-async function released(provider: Provider, stream: unknown): Promise<void> {
+async function released(connector: Connector, stream: unknown): Promise<void> {
   try {
-    if (typeof provider.release_stream === "function") {
-      await provider.release_stream({ stream });
+    if (typeof connector.release_stream === "function") {
+      await connector.release_stream({ stream });
       return;
     }
     const release = (stream as { release?: unknown } | null)?.release;

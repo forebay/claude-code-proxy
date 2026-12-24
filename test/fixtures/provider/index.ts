@@ -217,7 +217,7 @@ export default {
         const id = first ? firstAskModel : model;
         const ids = offered ?? [id];
         const models = asks < emptyUntilAsk ? [] : ids.map((one) => ({ id: one, name: one, ...limits }));
-        return { provider: { provider: name, models, has_ranking: 0, default_model: model } };
+        return { provider: name, models, has_ranking: 0, default_model: model };
       },
       async handle(input: { argument: { request: { model: string; has_max_tokens?: number; max_tokens?: bigint | number }; token: bigint; account?: string | null } }) {
         const { request, token, account } = input.argument;
@@ -259,6 +259,6 @@ export default {
         if (input.stream.reading) probe.releasedWhileReading += 1;
       },
     };
-    context.provide(context.capability("forebay.provider"), implementation);
+    context.provide(context.capability("forebay.connector"), implementation);
   },
 };

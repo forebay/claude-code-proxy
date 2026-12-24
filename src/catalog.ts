@@ -1,5 +1,5 @@
 import { messageOf } from "./error-message.js";
-import type { CatalogEventAnswer, CatalogEventArgument, CatalogModel, CatalogProvider, CatalogTimer, Handle, LogLine, Provider, Routing, RoutingEnums, RoutingProfile, Slot } from "./services.js";
+import type { CatalogEventAnswer, CatalogEventArgument, CatalogModel, CatalogProvider, CatalogTimer, Handle, LogLine, Connector, Routing, RoutingEnums, RoutingProfile, Slot } from "./services.js";
 import type { Choice } from "./settings.js";
 
 /** What routing reads of the providers as the catalog stands. */
@@ -12,9 +12,9 @@ export interface Snapshot {
 }
 
 export interface CatalogOptions {
-  readonly providers: () => Provider[];
+  readonly providers: () => Connector[];
   /** The id of the plugin that provides one, undefined once it does no more. */
-  readonly pluginOf: (provider: Provider) => string | undefined;
+  readonly pluginOf: (connector: Connector) => string | undefined;
   readonly routing: Routing;
   readonly enums: RoutingEnums;
   readonly profile: RoutingProfile;
@@ -78,7 +78,7 @@ export class Catalog {
   readonly #handle: Handle;
   readonly #timers = new Map<string, NodeJS.Timeout>();
   readonly #parked = new Map<number, (() => void)[]>();
-  readonly #names = new WeakMap<Provider, string>();
+  readonly #names = new WeakMap<Connector, string>();
   /** What each plugin's provider answered last, by whose name the user's map knows it. */
   readonly #offers = new Map<string, Offer>();
   #withheld: ReadonlySet<string> = new Set();
@@ -86,7 +86,7 @@ export class Catalog {
   #begunReading = 0;
   #takenReading = 0;
   readonly #readings = new Set<Promise<void>>();
-  #byName = new Map<string, Provider>();
+  #byName = new Map<string, Connector>();
   #named = 0;
   #released = false;
 
@@ -146,9 +146,9 @@ export class Catalog {
    * @implNote A plugin is asked only for a model it lists, also when it alone goes by the name: another of that name may not
    * have answered yet. One that is withheld counts too, so that neither of two gets what the user sends the other.
    */
-  whoOffers(name: string, model: string): Provider | string {
-    const named = this.#options.providers().filter((provider) => this.#offerOf(provider)?.name === name);
-    const [first, second] = named.filter((provider) => this.#offerOf(provider)!.models.has(model));
+  whoOffers(name: string, model: string): Connector | string {
+    const named = this.#options.providers().filter((connector) => this.#offerOf(connector)?.name === name);
+    const [first, second] = named.filter((connector) => this.#offerOf(connector)!.models.has(model));
     if (second !== undefined) return `the plugins ${this.#options.pluginOf(first!)} and ${this.#options.pluginOf(second)} both offer ${model} as ${name}`;
     if (first === undefined) return named.length > 0 ? `the provider ${name} does not offer ${model}` : `the provider ${name} is not running any more`;
     return this.#isWithheld(first) ? `the provider ${name} was switched off` : first;
@@ -196,27 +196,27 @@ export class Catalog {
    * @implNote Only the implementations offered now are held by name, so one that left can be collected.
    */
   #offered(): string[] {
-    const offered = this.#options.providers().filter((provider) => !this.#isWithheld(provider)).map((provider) => {
-      let name = this.#names.get(provider);
+    const offered = this.#options.providers().filter((connector) => !this.#isWithheld(connector)).map((connector) => {
+      let name = this.#names.get(connector);
       if (name === undefined) {
         this.#named += 1;
         name = `implementation-${this.#named}`;
-        this.#names.set(provider, name);
+        this.#names.set(connector, name);
       }
-      return [name, provider] as const;
+      return [name, connector] as const;
     });
     this.#byName = new Map(offered);
     return offered.map(([name]) => name);
   }
 
-  #offerOf(provider: Provider): Offer | undefined {
-    const plugin = this.#options.pluginOf(provider);
+  #offerOf(connector: Connector): Offer | undefined {
+    const plugin = this.#options.pluginOf(connector);
     return plugin === undefined ? undefined : this.#offers.get(plugin);
   }
 
   /** @implNote One whose plugin cannot be told is on its way out, and may be of a plugin that is withheld. */
-  #isWithheld(provider: Provider): boolean {
-    const plugin = this.#options.pluginOf(provider);
+  #isWithheld(connector: Connector): boolean {
+    const plugin = this.#options.pluginOf(connector);
     return plugin === undefined || this.#withheld.has(plugin);
   }
 
@@ -224,8 +224,8 @@ export class Catalog {
     this.#refuseOnceReleased();
     const read = await this.#options.routing.catalog_read({ argument: { catalog: this.#handle } });
     read.implementations.forEach((implementation, index) => {
-      const provider = this.#byName.get(implementation);
-      const plugin = provider === undefined ? undefined : this.#options.pluginOf(provider);
+      const connector = this.#byName.get(implementation);
+      const plugin = connector === undefined ? undefined : this.#options.pluginOf(connector);
       const { provider: name, models } = read.providers[index]!;
       if (plugin !== undefined) this.#offers.set(plugin, { name, models: new Set((models ?? []).map(({ id }) => id)) });
     });
@@ -319,8 +319,8 @@ export class Catalog {
   async #asked(round: number, implementation: string): Promise<void> {
     let facts: EventFacts;
     try {
-      const { provider } = await this.#byName.get(implementation)!.models({});
-      facts = { kind: this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_ANSWERED, round, implementation, models: provider };
+      const { provider, models, has_ranking, ranking, default_model } = await this.#byName.get(implementation)!.models({});
+      facts = { kind: this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_ANSWERED, round, implementation, models: { provider, models, has_ranking, ranking, default_model } };
     } catch (error) {
       facts = { kind: this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_ANSWERED, round, implementation, failed: 1, message: detailOrMessageOf(error) };
     }

@@ -177,13 +177,13 @@ async function changedDuringARound(zeta: Record<string, unknown>, zulu: Record<s
 
 function providerInstall(id: string, mode: string, settings: Record<string, unknown> = {}): Install {
   const manifest = {
-    api: 1,
+    contracts: { [`weivel.${LANGUAGE}`]: 1, "forebay.connector": 1, "weivel.config": 1, [`${id}:probe`]: 1 },
     importName: id,
     id,
     version: "1.0.0",
     language: LANGUAGE,
     entry: "index.js",
-    capabilities: { provides: ["forebay.provider"] },
+    capabilities: { provides: ["forebay.connector"] },
     services: { consumes: ["weivel.config"], provides: [`${id}:probe`] },
     config: { defaults: {} },
   };
@@ -193,7 +193,7 @@ function providerInstall(id: string, mode: string, settings: Record<string, unkn
 /** A provider of a layer in another language, which this run of the typescript layer alone never reaches. */
 function farProviderInstall(): Install {
   const install = providerInstall("far", "plain");
-  return { ...install, manifest: { ...install.manifest, language: "c" } };
+  return { ...install, manifest: { ...install.manifest, language: "c", contracts: { ...(install.manifest.contracts as object), "weivel.c": 1 } } };
 }
 
 /** Writes what a window's launch notes of the session: where the c layer listens and what became of it. */
