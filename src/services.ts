@@ -222,6 +222,8 @@ export interface CatalogEventArgument {
   readonly timer?: number;
   /** The user's settings record as it is now, which only a READ carries. */
   readonly settings?: unknown;
+  /** Why those settings cannot be read now, which a READ that carries them says. */
+  readonly settings_unread?: string;
 }
 
 export interface CatalogEventAnswer {

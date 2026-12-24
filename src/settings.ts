@@ -34,32 +34,40 @@ function profileOf(routing: unknown): RoutingProfile {
   };
 }
 
-const MODEL_MAP = "routing.modelMap";
+const ROUTING = "routing";
 
-/** `routing` as the config held it at the start, with the stored map as it is now, no member for none. */
-function withMap(routing: unknown, json: string | null | undefined): Tree {
+/** What the user chose: the record `model_map` reads, and why it cannot be read now, the one read before then holding. */
+export interface Choice {
+  readonly settings: ProxySettings["record"];
+  readonly unread?: string;
+}
+
+/** `routing` as the config held it at the start with the map it holds now, no member for none; one that is no record as it is. */
+function withMap(routing: unknown, now: unknown): unknown {
+  if (typeof now !== "object" || now === null || Array.isArray(now)) return now;
   const { modelMap: _, ...rest } = (routing ?? {}) as Tree;
-  return json ? { ...rest, modelMap: JSON.parse(json) } : rest;
+  const map = member(now, "modelMap");
+  return map === undefined ? rest : { ...rest, modelMap: map };
 }
 
 /**
- * Answers the record with the model map as the user has it at each call, telling the log once when it cannot be read.
+ * Answers what the user chose as it stands at each call, telling the log once when it cannot be read.
  * @implNote Until it can be read again what it last said holds, so a file cut short undoes no choice. Of two calls at once
  * the later one's reading holds, whichever ends first.
  */
-export function modelMapReader(session: Session, { record }: ProxySettings, warn: (message: string) => void): () => Promise<ProxySettings["record"]> {
-  let current = record;
+export function modelMapReader(session: Session, { record }: ProxySettings, warn: (message: string) => void): () => Promise<Choice> {
+  let current: Choice = { settings: record };
   let warned: string | undefined;
   let begun = 0;
   let taken = 0;
   return async () => {
     const call = ++begun;
-    const { json, unread } = await session.setting({ argument: { key: MODEL_MAP } });
+    const { json, unread } = await session.setting({ argument: { key: ROUTING } });
     if (call < taken) return current;
     taken = call;
     if (unread && unread !== warned) warn(`${unread}, so the models stay chosen as they were`);
     warned = unread ?? undefined;
-    if (!unread) current = { routing: withMap(record.routing, json) };
+    current = unread ? { settings: current.settings, unread } : { settings: { routing: withMap(record.routing, json ? JSON.parse(json) : {}) } };
     return current;
   };
 }
