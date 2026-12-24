@@ -77,7 +77,8 @@ capability by id through its context, and reads its settings and writes its log 
 they have models, and no provider gets a prompt. A window that is open follows with its next prompt once a model is chosen,
 and back once the last one is taken out, unless it was opened while models were chosen: it then asks by the tiers' names,
 which are none of the login's models, and is told to open a new window. A prompt that is on its way to a provider when the
-last choice goes never goes on to the login, and Claude Code is told not to repeat it. What is refused meanwhile, each saying that no model is chosen and how to choose one: a window that was opened
+last choice goes never goes on to the login, and Claude Code is told not to repeat it; one
+it repeats after a failure from before that looks like a new prompt, which nobody can tell from one. What is refused meanwhile, each saying that no model is chosen and how to choose one: a window that was opened
 without the login, and one that asks for a provider's model by its name.
 
 **Once anything is chosen**, a request that carries a prompt reaches the upstream only for a model the user set to their own
@@ -99,7 +100,7 @@ what runtime's `session` tells of every enabled `forebay.provider`.
 **A choice that cannot be read is no missing one.** Settings that are damaged, or gone after they were there, leave the models
 as they were chosen last. When none was, every prompt is a 503 saying what to repair, since the user may just have chosen a
 provider, and so it is in a session that starts after the chosen models went missing, which the note
-`plugins.claude-code-proxy.modelsChosen` in the loader's settings tells: the user chooses them again, or picks "Start with your
+`plugins.claude-code-proxy.modelsChosen` in the settings beside the map's tells: the user chooses them again, or picks "Start with your
 Claude login" in the interface. Only in a session without any provider does the login go on answering, as nobody else can be meant.
 
 A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
