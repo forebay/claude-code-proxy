@@ -55,6 +55,9 @@ interface Exchange {
   failedAccount?: string | undefined;
 }
 
+/** With what the user picks another model in Claude Code, which keeps the pick for new windows too. */
+const PICK_MODEL = "/model";
+
 function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArgument {
   const { settings, servedBy } = exchange.walker;
   const before = servedBy.get(exchange.request.model ?? "");
@@ -69,6 +72,7 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
     refreshed: exchange.refreshed ? 1 : 0,
     interface_command: settings.interfaceCommand,
     own_service: exchange.walker.ownService.argumentFor(exchange.request.model),
+    pick_model: PICK_MODEL,
     ...(before === undefined ? {} : { served_by: before }),
     ...(exchange.session === undefined ? {} : { session: exchange.session }),
     ...(walk === undefined ? {} : { walk }),
