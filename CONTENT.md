@@ -98,10 +98,12 @@ is late joins only while nobody is connected to the proxy.
 
 A session keeps the providers it began with until its last window closes. **One switched off meanwhile gets no
 prompt from that moment**, from any window. A model only it serves is a 503 that names it, so no prompt and no earlier turn
-goes to Anthropic for it. Before each request, and again right before a provider is called, the proxy asks runtime's
+goes to Anthropic for it. Before each request, and again after each target that failed, the proxy asks runtime's
 `session` which are off, which reads the loader's settings files and nothing else. An answer that is running ends as it is,
 and one switched on again serves the next request. Settings that cannot be read, as while an editor writes them, leave every
-provider as it was, and the log says so once. A provider counts as the plugin whose id it gives as its name. One enabled
+provider as it was, and the log says so once. A provider is switched off with the plugin that provides it, which
+the plugin host says, whatever name it answers; the map and every message know it by that name. Of two plugins that answer
+one name each is asked for what it alone offers, also while one of them is off, and neither for a model both offer. One enabled
 since takes no conversation away from Anthropic in the
 middle of it, and joins the next session. The reason a provider is missing can hold paths and a plugin's own words, so it goes
 to Claude Code's screen and the log alone, never upstream.
@@ -109,6 +111,43 @@ to Claude Code's screen and the log alone, never upstream.
 Of two providers that offer a model the user mapped to neither, the first in order serves it, but until it has answered
 which models it serves the other does. The log says once when a model moves (`alpha served ..., which beta served
 before`); a slot in the model map keeps it at one.
+
+## Who may use the proxy
+
+**Only the windows of its session.** The proxy holds the user's keys and sends requests on their login, and any program of the
+computer can reach a port. So the address a launch hands Claude Code begins with a secret of the session, `/<secret>/v1/...`,
+which the manifest asks for with `frontDoor.entry`. The proxy asks runtime's `session` for it at its start, and does not open
+without it, and again before each request. `routing`'s `arrival` compares it before anything else is looked at and answers
+the path without it, so nothing after that can log it, answer it or send it on. A request without it is a 403; `/health` alone
+stays open, and says nothing. The log says the first one that is refused and at the end how many there were, never
+what they asked for, and each window is told once, before the next answer of a provider. A window left over from a session
+that ended is no such program: `session` tells the last eight secrets too, and one of them gets a 503 that says to close it
+and start again. A 403 would have Claude Code take the user's own login for refused.
+
+What this does not keep out: a program with the user's own rights, which can read the secret and the keys as well, and one
+that Claude Code starts, which inherits its variables. Claude Code shows the address in `/status`, and writes it to its debug
+file and, with its model discovery on, to its cache.
+
+## What changes while windows are open
+
+**A model the user chooses answers from the next prompt on**, in every open window; an answer that is running ends as it is.
+Before each request the proxy asks runtime's `session` for `routing.modelMap` as it stands and hands it to the catalog. A file
+that is cut short or gone, or that holds no map, leaves the models as they were, and the log says so once. The rest of the
+settings are read at the start. A window asks by a tier's name (`opus`), so it follows; its own login newly chosen for a tier
+is the exception, since that login answers only Claude Code's own names, and a window opened without it sends none. The next
+target answers there, and the window is told so once, before an answer; with nobody behind it the 503 says to open a new one.
+A model that was added a moment ago is not listed yet, so the first prompt after such a change waits for its provider's list.
+
+**A prompt that runs follows the map too.** Both are read again after each target that failed, which may take minutes: one the
+user took out by then gets nothing, their own login above all, and one they put in may be asked. No target is asked twice
+for one prompt, as a vendor may have done the work of a call that ended in a 504.
+
+**A provider that cannot serve leaves the prompt to the next target** as one that is limited does: at a 401, 402, 403, 410, 502,
+503, 504 or 529, which a paused endpoint and a refused key are too. A 400 or 500 stays Claude Code's. A refused key is told in the
+answer of the next target, once in every window until it is taken, by the rules for the line of a refused login below. With no
+target left it is a 503 that says so: at a provider's 401 Claude Code would renew the user's own login and stop at `/login`.
+After a 410, which says that a model went, the providers are asked anew for theirs; with no target left the prompt then goes to
+what the map gives over the new list.
 
 ## The user's own login
 
@@ -180,8 +219,8 @@ The proxy owns its placeholder. `frontDoor.placeholderAuthorization` names that 
 reads it when the proxy serves as Claude Code's front door, handing Claude Code the token after the loader standard's
 `authorizationPrefix` as `ANTHROPIC_AUTH_TOKEN`; so the value the proxy drops on a pass-through and the value Claude
 Code sends are one setting. `frontDoor.modelMap` names `routing.modelMap` the same way: the runtime hands Claude Code
-each stored slot's first model under the model variables the loader standard declares, so the models Claude Code
-offers are the ones the user mapped, and a user who stored no map is handed none. A slot that holds the own login is handed
+each stored slot's name to ask by, and its first model's to show, under the model variables the loader standard declares, so the
+models Claude Code offers are the ones the user mapped, and a user who stored no map is handed none. A slot that holds the own login is handed
 none either, so Claude Code asks for its own model, the only one that login answers.
 
 **A size no provider stated is left out of the listing**, `max_input_tokens` and `max_tokens` alike, never filled in with

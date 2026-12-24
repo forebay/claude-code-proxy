@@ -32,6 +32,10 @@ interface Stream {
 /** What the test reads of the provider through the service it registers, and `end`, after which the proxy finds it gone. */
 interface Probe {
   end(): void;
+  /** Has the provider answer in another mode from now on. */
+  turn(mode: string): void;
+  /** Has it offer these models alone from now on, any other gone. */
+  offer(models: readonly string[]): void;
   released: number;
   releasedWhileReading: number;
   asks: number;
@@ -93,6 +97,8 @@ function handled(mode: string, name: string, request: { model: string }, token: 
     ];
     return { kind: FAILURE, failure: { status: 429, headers, body: `{"limited":"${name}"}` } };
   }
+  if (mode === "refuses-the-region") return { kind: FAILURE, failure: { status: 403, headers: [], body: '{"error":{"message":"not in your region"}}' } };
+  if (/^\d{3}$/.test(mode)) return { kind: FAILURE, failure: { status: Number(mode), headers: [], body: `{"failed":"${name}"}` } };
   if (mode === "stream") return stream(streamed(request.model, `streamed by ${name}`), undefined);
   if (mode === "stream-fails-first") return stream([], `${name} broke before its first event`);
   if (mode === "hang") return stream(streamed(request.model, "first").slice(0, 3), undefined, { hangMilliseconds: 500 });
@@ -145,7 +151,7 @@ async function next(waiting: Map<bigint, () => void>, stream: Stream): Promise<o
 export default {
   async activate(context: Context): Promise<void> {
     const config = context.services.get(context.service("weivel.config")) as Config;
-    const mode = await text(config, "mode");
+    let mode = await text(config, "mode");
     const name = await text(config, "name");
     const model = await text(config, "model");
     const modelsDelay = Number(await optionalText(config, "modelsDelay"));
@@ -156,10 +162,11 @@ export default {
     const output = await optionalText(config, "output");
     const window = await optionalText(config, "context");
     const limits = { ...(window === undefined ? {} : { has_context: 1, context: Number(window) }), ...(output === undefined ? {} : { has_output: 1, output: Number(output) }) };
-    const probe: Probe = { end: () => end(implementation), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [] };
+    let offered: readonly string[] | undefined;
+    const probe: Probe = { end: () => end(implementation), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [] };
     const waiting = new Map<bigint, () => void>();
     let asks = 0;
-    context.services.register(context.service(`${name}:probe`), probe);
+    context.services.register(context.service(`${await text(config, "plugin")}:probe`), probe);
     if (activateDelay > 0) await waited(activateDelay);
     const implementation = {
       async models() {
@@ -170,13 +177,15 @@ export default {
         const delay = first && firstAskDelay > 0 ? firstAskDelay : modelsDelay;
         if (delay > 0) await waited(delay);
         const id = first ? firstAskModel : model;
-        const models = asks < emptyUntilAsk ? [] : [{ id, name: id, ...limits }];
+        const ids = offered ?? [id];
+        const models = asks < emptyUntilAsk ? [] : ids.map((one) => ({ id: one, name: one, ...limits }));
         return { provider: { provider: name, models, has_ranking: 0, default_model: model } };
       },
       async handle(input: { argument: { request: { model: string; has_max_tokens?: number; max_tokens?: bigint | number }; token: bigint } }) {
         const { request, token } = input.argument;
         probe.handledTokens.push(token);
         probe.handledMaxTokens.push(request.has_max_tokens === 1 ? request.max_tokens ?? null : null);
+        if (offered !== undefined && !offered.includes(request.model)) return handled("410", name, request, token);
         if (mode === "hang-handle") return hungUntilCancelled(waiting, token, name);
         if (mode === "limited-once") return handled(probe.handledTokens.length === 1 ? "rate-limited" : "stream", name, request, token);
         return handled(mode, name, request, token);

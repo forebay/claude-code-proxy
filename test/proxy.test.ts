@@ -7,7 +7,7 @@ import { gzipSync } from "node:zlib";
 import { startHost, type RunningHost } from "@weivel/typescript/program";
 import { freePort } from "@weivel/typescript/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { abandonedAfterFirstBytes, pending, sent, type Answer } from "./fixtures/client.js";
+import { abandonedAfterFirstBytes, askedWith, pending, sent, type Answer } from "./fixtures/client.js";
 import { bundled, homeWith, HOST_ID, LANGUAGE, REPOSITORY, type Home, type Install } from "./fixtures/home.js";
 import { fakeUpstream, type Upstream } from "./fixtures/upstream.js";
 
@@ -76,7 +76,7 @@ function end(run: Running, provider: string): void {
 function expectRefused(answer: Answer, why: string): void {
   expect(answer.status, answer.body).toBe(503);
   expect(JSON.parse(answer.body)).toMatchObject({ type: "error", error: { type: "api_error", message: expect.stringContaining(why) } });
-  expect(answer.body).toMatch(/start again|try again/);
+  expect(answer.body).toMatch(/start again|try again|send the prompt again/);
   expect(answer.headers["x-should-retry"], answer.body).toBe(/has not answered yet|not there yet/.test(answer.body) ? undefined : "false");
 }
 
@@ -122,6 +122,9 @@ async function listening(port: number): Promise<void> {
 
 /** What the test provider records of the calls made to it. */
 interface CallProbe {
+  turn(mode: string): void;
+  offer(models: readonly string[]): void;
+  readonly asks: number;
   readonly released: number;
   readonly releasedWhileReading: number;
   readonly cancelled: number;
@@ -174,7 +177,7 @@ function providerInstall(id: string, mode: string, settings: Record<string, unkn
     services: { consumes: ["weivel.config"], provides: [`${id}:probe`] },
     config: { defaults: {} },
   };
-  return { manifest, bundle: providerBundle, settings: { mode, name: id, model: MODEL, ...settings } };
+  return { manifest, bundle: providerBundle, settings: { mode, plugin: id, name: id, model: MODEL, ...settings } };
 }
 
 /** A provider of a layer in another language, which this run of the typescript layer alone never reaches. */
@@ -188,15 +191,6 @@ function noteLayer(home: Home, repair: Record<string, unknown>): void {
   const wire = join(dirname(home.processes), "wire");
   mkdirSync(wire, { recursive: true });
   writeFileSync(join(wire, `${HOST_ID}.json`), JSON.stringify({ secret: "0".repeat(64), endpoints: { c: join(home.base, "c.sock") }, repairs: { c: repair } }));
-}
-
-/** Lays the session out as a launch does: the proxy holds the front door, and `repair` is noted of the c layer beside it. */
-function formedWith(home: Home, repair: Record<string, unknown>): void {
-  noteLayer(home, repair);
-  const bundles = dirname(dirname(home.installs.find(({ id }) => id === "claude-code-proxy")!.bundle));
-  const standard = join(bundles, HOST_ID, "1.0.0");
-  mkdirSync(standard, { recursive: true });
-  writeFileSync(join(standard, "host.json"), JSON.stringify({ plugins: ["claude-code-proxy"] }));
 }
 
 const LATE = "is still starting";
@@ -225,6 +219,20 @@ function withoutAlphasBundle(home: Home): void {
   const { planned } = JSON.parse(readFileSync(file, "utf8"));
   delete planned.alpha;
   writeFileSync(file, JSON.stringify({ planned, missing: { alpha: true } }));
+}
+
+/** The file the session's secret is in, as a launch reads it. */
+function entryFileOf(home: Home): string {
+  return join(home.processes, "..", "wire", `${HOST_ID}.entry`);
+}
+
+function entryOf(home: Home): string {
+  return readFileSync(entryFileOf(home), "utf8");
+}
+
+/** Puts a folder where the runtime writes the port it moves a taken one to, so the proxy meets the taken one itself. */
+function keepsNoPort(home: Home): void {
+  mkdirSync(join(home.base, "application", "config", "access", "claude-code-proxy.json", "in the way"), { recursive: true });
 }
 
 function settingsOf(home: Home): string {
@@ -260,6 +268,7 @@ async function started(installs: readonly Install[], prepared: (home: Home) => v
     warn: (message: string) => logged.push({ level: "warn", message }),
     error: (message: string) => logged.push({ level: "error", message }),
   };
+  askedWith((installs[0]!.settings.proxy as { port: number }).port, () => entryOf(home));
   const host = await startHost({ hostLibraryPath: home.runtime, arguments: [LANGUAGE, HOST_ID], log });
   const run = { home, host, logged };
   running.push(run);
@@ -741,7 +750,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
   it("refuses its activation in C's words when the port is already taken", async () => {
     const port = await freePort();
     await blocked(port);
-    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")], keepsNoPort);
 
     expect(readyRecord(run.home)).toMatchObject({
       refused: expect.stringContaining(`claude-code-proxy is enabled but did not start: its activate threw: port ${port} on 127.0.0.1 is already in use, so the proxy cannot listen; fix: stop what listens on port ${port}`),
@@ -974,7 +983,7 @@ describe("what the proxy sends upstream", () => {
 
   it("is nothing while a provider of the session is late, which each 503 names and Claude Code repeats", async () => {
     const port = await freePort();
-    await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, late()));
+    await started([proxyInstall(port), farProviderInstall()], (home) => noteLayer(home, late()));
     for (const asked of EVERY_ASKING) await sent(port, asked);
     const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
     expectRefused(answer, `the provider far is not there yet, as the c layer ${LATE}`);
@@ -984,7 +993,7 @@ describe("what the proxy sends upstream", () => {
 
   it("is nothing after a provider of the session was given up, whose 503 says why and is not repeated", async () => {
     const port = await freePort();
-    await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, { state: "away", cause: "given up", text: "the window was told", why: "ended 4 times" }));
+    await started([proxyInstall(port), farProviderInstall()], (home) => noteLayer(home, { state: "away", cause: "given up", text: "the window was told", why: "ended 4 times" }));
     for (const asked of EVERY_ASKING) await sent(port, asked);
     const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
     expectRefused(answer, "the provider far is not running, as the c layer ended 4 times");
@@ -994,7 +1003,7 @@ describe("what the proxy sends upstream", () => {
 
   it("is nothing while it cannot be told how the session's providers stand", async () => {
     const port = await freePort();
-    const { home } = await started([proxyInstall(port), farProviderInstall()], (home) => formedWith(home, late()));
+    const { home } = await started([proxyInstall(port), farProviderInstall()], (home) => noteLayer(home, late()));
     writeFileSync(join(dirname(home.processes), "wire", `${HOST_ID}.json`), "{");
     for (const asked of EVERY_ASKING) await sent(port, asked);
     expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), "it cannot be told which providers this session has");
@@ -1007,7 +1016,7 @@ describe("what the proxy sends upstream", () => {
     ["that has not answered yet", () => providerInstall("alpha", "plain", { modelsDelay: "60000" }), "alpha", {}],
   ])("is nothing after a provider %s was disabled and the front door replaced", async (_which, provider, id) => {
     const port = await freePort();
-    const run = await started([proxyInstall(port), provider()], (home) => formedWith(home, late()));
+    const run = await started([proxyInstall(port), provider()], (home) => noteLayer(home, late()));
     disable(run.home, id);
     await replaced(run);
     for (const asked of EVERY_ASKING) await sent(port, asked);
@@ -1026,7 +1035,7 @@ describe("what the proxy sends upstream", () => {
 
   it("is served by the provider that runs while another is late", async () => {
     const port = await freePort();
-    await started([proxyInstall(port), providerInstall("alpha", "plain"), farProviderInstall()], (home) => formedWith(home, late()));
+    await started([proxyInstall(port), providerInstall("alpha", "plain"), farProviderInstall()], (home) => noteLayer(home, late()));
     expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(200);
     expect(upstream.received).toEqual([]);
   }, RUN_BOUND);
@@ -1184,6 +1193,31 @@ describe("a provider the user switches off while windows are open", () => {
     expect((await ask(port)).body).toContain("served by alpha");
   }, RUN_BOUND);
 
+  it("is known by its plugin, whatever name it answers, and refused by the name the user maps", async () => {
+    const port = await freePort();
+    const named = { name: "another-name" };
+    const target = { provider: "another-name", model: MODEL };
+    const run = await started([proxyInstall(port, chained({ sonnet: [target] })), providerInstall("test-provider", "plain", named), providerInstall("beta", "plain", { model: "beta-large" })]);
+    const other = run.host.service<CallProbe>("test-provider", "test-provider:probe")!;
+    expect((await ask(port)).body).toContain("served by another-name");
+    disable(run.home, "test-provider");
+    const refused = await ask(port);
+    expect(refused.status).toBe(503);
+    expect(JSON.parse(refused.body).error.message).toBe(REFUSAL.replace("alpha", "another-name"));
+    storeByHand(run.home, { sonnet: [target, { provider: "beta", model: "beta-large" }] });
+    expect((await ask(port)).body).toContain("served by beta");
+    expect(other.handledTokens).toHaveLength(1);
+    switched(run.home, "test-provider", true);
+    expect((await ask(port)).body).toContain("served by another-name");
+  }, RUN_BOUND);
+
+  it("is not mistaken for another plugin that answers its name", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("beta", "plain", { name: "alpha" }), providerInstall("alpha", "plain", { name: "third", model: "third-large" })]);
+    disable(run.home, "alpha");
+    expect((await ask(port)).body).toContain("served by alpha");
+  }, RUN_BOUND);
+
   it("ends an answer that is running as it is", async () => {
     const port = await freePort();
     const run = await started([proxyInstall(port), providerInstall("alpha", "hang")]);
@@ -1202,7 +1236,7 @@ describe("a provider the user switches off while windows are open", () => {
       disable(run.home, "alpha");
       response.writeHead(529).end("{}");
     });
-    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })).body).toContain("alpha was switched off");
+    expect(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })).toMatchObject({ status: 529, body: "{}" });
     expect(probeOf(run).handledTokens).toEqual([]);
   }, RUN_BOUND);
 
@@ -1221,6 +1255,325 @@ describe("a provider the user switches off while windows are open", () => {
     expect((await ask(port)).status).toBe(503);
     await run.host.stop();
     expect(loggedIn(run.home).match(/so every provider stays switched on or off as it was/g)).toHaveLength(3);
+  }, RUN_BOUND);
+});
+
+describe("the model map the user changes while windows are open", () => {
+  const BETA_MODEL = "beta-large";
+  const BETA = { provider: "beta", model: BETA_MODEL };
+  const ask = async (port: number, model = "sonnet", headers: Record<string, string> = {}): Promise<Answer> => sent(port, { path: "/v1/messages", headers, body: asking(model) });
+
+  async function both(slots: Record<string, unknown[]>, mode = "plain"): Promise<{ port: number; run: Running }> {
+    const port = await freePort();
+    return { port, run: await started([proxyInstall(port, chained(slots)), providerInstall("alpha", mode), providerInstall("beta", "plain", { model: BETA_MODEL })]) };
+  }
+
+  it("counts from the next prompt, for the names a window asks by", async () => {
+    const { port, run } = await both({ sonnet: [ALPHA], default: [ALPHA] });
+    expect([served(await ask(port)), served(await ask(port, "default"))]).toEqual(["served by alpha", "served by alpha"]);
+    storeByHand(run.home, { sonnet: [BETA], default: [ALPHA] });
+    expect([served(await ask(port)), served(await ask(port, "default")), served(await ask(port, MODEL.replace("4-5", "9")))]).toEqual(["served by beta", "served by alpha", "served by beta"]);
+    storeByHand(run.home, { sonnet: [BETA], default: [BETA] });
+    expect(served(await ask(port, "default"))).toBe("served by beta");
+  }, RUN_BOUND);
+
+  it("leaves an answer that is running as it is", async () => {
+    const { port, run } = await both({ sonnet: [ALPHA] }, "hang");
+    const running = sent(port, { path: "/v1/messages", body: JSON.stringify({ ...JSON.parse(asking("sonnet")), stream: true }) });
+    while (run.host.service<CallProbe>("alpha", "alpha:probe")!.handledTokens.length === 0) await waited(5);
+    storeByHand(run.home, { sonnet: [BETA] });
+    expect(served(await ask(port))).toBe("served by beta");
+    expect((await running).body).toContain("first");
+  }, RUN_BOUND);
+
+  it("stays as it was while its file cannot be read or holds no map, which the log says once", async () => {
+    const { port, run } = await both({ sonnet: [BETA] });
+    const file = run.home.installs.find(({ id }) => id === "claude-code-proxy")!.settings_file;
+    storeByHand(run.home, { sonnet: [BETA] });
+    const whole = readFileSync(file, "utf8");
+    expect(served(await ask(port))).toBe("served by beta");
+    for (const content of [whole.slice(0, 30), ""]) {
+      writeFileSync(file, content);
+      expect([served(await ask(port)), served(await ask(port))]).toEqual(["served by beta", "served by beta"]);
+    }
+    rmSync(file);
+    expect(served(await ask(port))).toBe("served by beta");
+    storeByHand(run.home, { sonnet: "beta" });
+    expect([served(await ask(port)), served(await ask(port))]).toEqual(["served by beta", "served by beta"]);
+    storeByHand(run.home, { sonnet: [ALPHA] });
+    expect(served(await ask(port))).toBe("served by alpha");
+    await run.host.stop();
+    expect(loggedIn(run.home).match(/so the models stay chosen as they were/g)).toHaveLength(2);
+    expect(loggedIn(run.home).match(/the changed model map could not be derived/g)).toHaveLength(1);
+  }, RUN_BOUND);
+
+  it("sends the own login nothing once it is taken out, and only what may go there once it is chosen", async () => {
+    const { port, run } = await both({ opus: [OWN_LOGIN], sonnet: [ALPHA] });
+    expect(served(await ask(port, OPUS, LOGIN))).toBe("the upstream");
+    storeByHand(run.home, { opus: [ALPHA], sonnet: [OWN_LOGIN] });
+    expect(served(await ask(port, OPUS, LOGIN))).toBe("served by alpha");
+    expect(served(await ask(port, "claude-sonnet-5-5", LOGIN))).toBe("the upstream");
+    const named = await ask(port, "sonnet", LOGIN);
+    expect(named.status).toBe(503);
+    expect(named.body).toContain("this window was opened without it: open a new window, or map the model to another target");
+    expect(upstream.received).toHaveLength(2);
+  }, RUN_BOUND);
+
+  it("takes the next target from a prompt that runs, the own login above all, and gives it the one put there", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [ALPHA, OWN_LOGIN] })), providerInstall("alpha", "hang-handle"), providerInstall("beta", "plain", { model: BETA_MODEL })]);
+    const running = sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    while (run.host.service<CallProbe>("alpha", "alpha:probe")!.handledTokens.length === 0) await waited(5);
+    storeByHand(run.home, { opus: [BETA] });
+    expect(served(await running)).toBe("served by beta");
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it("asks no provider the user takes out while the own login is asked, whose answer is handed on", async () => {
+    const { port, run } = await both({ opus: [OWN_LOGIN, ALPHA] });
+    upstream.answersWith((response) => {
+      storeByHand(run.home, { opus: [OWN_LOGIN] });
+      response.writeHead(529).end('{"busy":true}');
+    });
+    expect(await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })).toMatchObject({ status: 529, body: '{"busy":true}' });
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledTokens).toEqual([]);
+  }, RUN_BOUND);
+
+  it("has the very next prompt use a model that was added together with it", async () => {
+    const { port, run } = await both({ sonnet: [ALPHA] });
+    const alpha = run.host.service<CallProbe>("alpha", "alpha:probe")!;
+    expect(served(await ask(port))).toBe("served by alpha");
+    run.host.service<CallProbe>("beta", "beta:probe")!.offer([BETA_MODEL, "beta-added"]);
+    storeByHand(run.home, { sonnet: [ALPHA, { provider: "beta", model: "beta-added" }] });
+    alpha.turn("rate-limited");
+    expect(JSON.parse((await ask(port)).body)).toMatchObject({ model: "beta-added" });
+    storeByHand(run.home, { sonnet: [ALPHA, { provider: "beta", model: "never-there" }] });
+    expect((await ask(port)).status).toBe(429);
+  }, RUN_BOUND);
+
+  it("tells a window that was opened without the login once that it needs a new one, and who answers until then", async () => {
+    const line = `forebay: This window was opened without your Claude login. Open a new one to use it; until then ${MODEL} answers.`;
+    const { port, run } = await both({ opus: [ALPHA] }, "stream");
+    storeByHand(run.home, { opus: [OWN_LOGIN, ALPHA] });
+    const told = async (window: string, headers: Record<string, string> = {}): Promise<boolean> => {
+      const { status, body } = await sent(port, { path: "/v1/messages", headers: { ...WINDOW, "x-claude-code-session-id": window, ...headers }, body: JSON.stringify({ ...JSON.parse(TALK), model: "opus" }) });
+      expect([status, body.includes("streamed by alpha")]).toEqual([200, true]);
+      return body.includes(line);
+    };
+    const placeholder = { authorization: "Bearer sk-ant-loader-proxy" };
+    expect([await told("one", placeholder), await told("one", placeholder), await told("two"), await told("two")]).toEqual([true, false, true, false]);
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it("may name a provider the session does not have, which is refused saying so", async () => {
+    const { port, run } = await both({ sonnet: [ALPHA] });
+    storeByHand(run.home, { sonnet: [{ provider: "gamma", model: "g" }] });
+    const refused = await ask(port);
+    expect(refused.status).toBe(503);
+    expect(refused.body).toContain("the provider gamma is not running");
+    expect(refused.body).toContain("then send the prompt again, or enable it, then close every window and start again");
+    storeByHand(run.home, { sonnet: [{ provider: "gamma", model: "g" }, BETA] });
+    expect(served(await ask(port))).toBe("served by beta");
+  }, RUN_BOUND);
+});
+
+describe("a provider that cannot serve its model", () => {
+  const KEY_LINE = `forebay: The key for ${MODEL} was refused, so another one answers until you change it.`;
+  const probe = (run: Running): CallProbe => run.host.service<CallProbe>("alpha", "alpha:probe")!;
+
+  async function ordered(mode: string, beta = "plain"): Promise<{ port: number; run: Running }> {
+    const port = await freePort();
+    return { port, run: await started([proxyInstall(port, chainOfBoth()), providerInstall("alpha", mode), providerInstall("beta", beta)]) };
+  }
+
+  it.each(["401", "402", "403", "410", "502", "503", "504", "529"])("leaves the prompt to the next target at a %s", async (status) => {
+    const { port } = await ordered(status);
+    expect(served(await sent(port, { path: "/v1/messages", body: MESSAGES }))).toBe("served by beta");
+  }, RUN_BOUND);
+
+  it.each(["400", "404", "500"])("has its own answer handed on at a %s", async (status) => {
+    const { port } = await ordered(status);
+    expect(await sent(port, { path: "/v1/messages", body: MESSAGES })).toMatchObject({ status: Number(status), body: '{"failed":"alpha"}' });
+  }, RUN_BOUND);
+
+  it("never has Claude Code take the user's own login for refused at a 401 with no target left", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "401")]);
+    const refused = await sent(port, { path: "/v1/messages", headers: LOGIN, body: MESSAGES });
+    expectRefused(refused, `alpha answered 401 for ${MODEL}, so its key is refused`);
+    expect(refused.body).toContain("set a new key in the interface, which claude-code-loader opens");
+  }, RUN_BOUND);
+
+  it("says at a 403 with no target left that the request was refused, and why in the vendor's words", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "refuses-the-region")]);
+    const refused = await sent(port, { path: "/v1/messages", headers: LOGIN, body: MESSAGES });
+    expectRefused(refused, `alpha refused the request for ${MODEL} with 403`);
+    expect(refused.body).toContain("It said: not in your region");
+    expect(refused.body).not.toContain("key");
+  }, RUN_BOUND);
+
+  it("tells every window once that its key is refused, and again after it was taken meanwhile", async () => {
+    const { port, run } = await ordered("401", "stream");
+    const ask = async (window: string, agent = WINDOW["user-agent"]): Promise<string> => {
+      const { body } = await sent(port, { path: "/v1/messages", headers: { ...WINDOW, "user-agent": agent, "x-claude-code-session-id": window }, body: JSON.stringify({ ...JSON.parse(TALK), model: MODEL }) });
+      return `${/(?:streamed|served) by (\w+)/.exec(body)?.[1]}${body.includes(KEY_LINE) ? ", told" : ""}`;
+    };
+    expect(await ask("one", "claude-cli/2.1.355 (external, sdk-cli)")).toBe("beta");
+    expect([await ask("one"), await ask("one"), await ask("two"), await ask("two")]).toEqual(["beta, told", "beta", "beta, told", "beta"]);
+    probe(run).turn("stream");
+    expect(await ask("one")).toBe("alpha");
+    probe(run).turn("401");
+    expect([await ask("one"), await ask("one")]).toEqual(["beta, told", "beta"]);
+    probe(run).turn("403");
+    expect(await ask("three")).toBe("beta");
+  }, RUN_BOUND);
+
+  it("is asked once for a prompt, whatever comes after it", async () => {
+    const { port, run } = await ordered("504", "410");
+    const answer = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    expect(answer).toMatchObject({ status: 410, body: '{"failed":"beta"}' });
+    for (const id of ["alpha", "beta"]) expect(run.host.service<CallProbe>(id, `${id}:probe`)!.handledTokens, id).toHaveLength(1);
+  }, RUN_BOUND);
+
+  it("is asked once beside the own login too, which is asked once itself", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN, ALPHA] })), providerInstall("alpha", "410")]);
+    upstream.answersWith((response) => void response.writeHead(504).end("{}"));
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })).status).toBe(410);
+    expect([upstream.received.length, probe(run).handledTokens.length]).toEqual([1, 1]);
+  }, RUN_BOUND);
+
+  it("is asked for its models anew once it says one went, and the next prompt goes to what is offered then", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain")]);
+    expect(served(await sent(port, { path: "/v1/messages", body: MESSAGES }))).toBe("served by alpha");
+    probe(run).offer(["claude-sonnet-5"]);
+    expect(JSON.parse((await sent(port, { path: "/v1/messages", body: MESSAGES })).body)).toMatchObject({ model: "claude-sonnet-5" });
+    expect(listedIds((await sent(port, { method: "GET", path: "/v1/models" })).body)).toEqual(["claude-sonnet-5"]);
+    probe(run).offer([]);
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(410);
+  }, RUN_BOUND);
+});
+
+describe("two plugins that go by one provider name", () => {
+  const twins = async (zeta: Record<string, unknown>, slots: Record<string, unknown[]> = { sonnet: [ALPHA] }): Promise<{ port: number; run: Running; calls: () => number[] }> => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained(slots)), providerInstall("alpha", "plain"), providerInstall("zeta", "plain", { name: "alpha", ...zeta })]);
+    return { port, run, calls: () => ["alpha", "zeta"].map((id) => run.host.service<CallProbe>(id, `${id}:probe`)!.handledTokens.length) };
+  };
+  const ask = async (port: number, model = MODEL): Promise<Answer> => sent(port, { path: "/v1/messages", body: asking(model) });
+
+  it("are each asked for the model they alone offer, and neither gets the other's prompts once that one is switched off", async () => {
+    const { port, run, calls } = await twins({ model: "zeta-large" }, { sonnet: [ALPHA], opus: [{ provider: "alpha", model: "zeta-large" }] });
+    expect([(await ask(port, "sonnet")).status, calls()]).toEqual([200, [1, 0]]);
+    expect([(await ask(port, "opus")).status, calls()]).toEqual([200, [1, 1]]);
+    disable(run.home, "alpha");
+    const refused = await ask(port, "sonnet");
+    expectRefused(refused, "switched off");
+    expect([(await ask(port, "opus")).status, calls()]).toEqual([200, [1, 2]]);
+  }, RUN_BOUND);
+
+  it("are neither asked for a model both offer, which names them, whichever is switched off", async () => {
+    const { port, run, calls } = await twins({});
+    const both = `the plugins alpha and zeta both offer ${MODEL} as alpha, so nothing serves ${MODEL}: choose another model in the interface, which claude-code-loader opens`;
+    expectRefused(await ask(port), both);
+    disable(run.home, "alpha");
+    expectRefused(await ask(port), both);
+    expect(calls()).toEqual([0, 0]);
+    disable(run.home, "zeta");
+    expect((await ask(port)).body).toContain("the provider alpha is switched off, so nothing serves");
+  }, RUN_BOUND);
+});
+
+describe("a window left over from a session that ended", () => {
+  it("is told to close, never with an answer that reads as a refused login, and no other window hears of it", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "stream")]);
+    const old = entryOf(run.home);
+    writeFileSync(entryFileOf(run.home).replace(/\.entry$/, ".entries-before"), `${"b".repeat(64)}${old}`);
+    writeFileSync(entryFileOf(run.home), "a".repeat(64));
+    const answer = await sent(port, { path: `/${old}/v1/messages`, headers: WINDOW, body: TALK, isStranger: true });
+    expect(answer).toMatchObject({ status: 503, headers: { "x-should-retry": "false" } });
+    expect(JSON.parse(answer.body).error.message).toBe("this window belongs to a session that has ended: close it and start again");
+    const other = await sent(port, { path: "/v1/messages", headers: { ...WINDOW, "x-claude-code-session-id": "two" }, body: JSON.stringify({ ...JSON.parse(TALK), model: MODEL }) });
+    expect(other.body).toContain("streamed by alpha");
+    expect(other.body).not.toContain("Another program");
+  }, RUN_BOUND);
+});
+
+describe("a program that does not know the session's address", () => {
+  const STRANGER_LINE = "forebay: Another program asked this window's proxy for something without its address and was refused.";
+  const window = (id: string): Record<string, string> => ({ ...WINDOW, "x-claude-code-session-id": id });
+  const talk = JSON.stringify({ ...JSON.parse(TALK), model: MODEL });
+
+  it("gets nothing on any route, whatever it asks and however close its guess, and its request goes nowhere", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+    const secret = entryOf(run.home);
+    const wrong = `${secret.slice(0, -1)}${secret.endsWith("0") ? "1" : "0"}`;
+    const asked = [...EVERY_ASKING, { path: "/v1/messages", body: MESSAGES }, { method: "GET", path: "/v1/models" }, { method: "HEAD", path: "/api/hello" }, { path: "/v1/anything/new", body: "{}" }];
+    for (const what of asked) {
+      for (const path of [what.path, `/${wrong}${what.path}`, `/${secret}0${what.path}`, `/%2f${secret}${what.path}`, `//${secret}${what.path}`]) {
+        const answer = await sent(port, { ...what, path, isStranger: true });
+        expect(answer.status, path).toBe(403);
+        expect(answer.body + JSON.stringify(answer.headers), path).not.toMatch(new RegExp(`${secret}|${wrong}`));
+      }
+    }
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledTokens).toEqual([]);
+    expect(upstream.received).toEqual([]);
+    expect(await sent(port, { method: "GET", path: "/health", isStranger: true })).toMatchObject({ status: 200, body: "ok" });
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(200);
+    await run.host.stop();
+    expect(loggedIn(run.home).match(/without this session's address/g)).toHaveLength(2);
+  }, RUN_BOUND);
+
+  it("is told of once in every window, with no word of what it asked", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "stream")]);
+    const ask = async (id: string): Promise<boolean> => (await sent(port, { path: "/v1/messages", headers: window(id), body: talk })).body.includes(STRANGER_LINE);
+    expect(await ask("one")).toBe(false);
+    for (let count = 0; count < 3; count++) await sent(port, { path: "/v1/messages?who=intruder", body: "secret plans", isStranger: true });
+    expect([await ask("one"), await ask("one"), await ask("two"), await ask("two")]).toEqual([true, false, true, false]);
+    await run.host.stop();
+    expect(loggedIn(run.home)).not.toMatch(/intruder|secret plans/);
+  }, RUN_BOUND);
+
+  it("learns the address from no log, answer or request that is sent on", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN, ALPHA] })), providerInstall("alpha", "500")]);
+    const secret = entryOf(run.home);
+    const answers = [
+      await sent(port, { path: "/v1/messages?beta=true", headers: LOGIN, body: OWN_BODY }),
+      await sent(port, { path: "/v1/messages", body: "{" }),
+      await sent(port, { method: "GET", path: "/v1/models/unknown%" }),
+      await sent(port, { method: "GET", path: "/api/oauth/profile", headers: LOGIN }),
+      await sent(port, { path: "/v1/messages", body: MESSAGES }),
+    ];
+    expect(upstream.received.length).toBeGreaterThan(1);
+    expect(JSON.stringify([answers, upstream.received])).not.toContain(secret);
+    const record = readFileSync(join(run.home.processes, `${HOST_ID}.ready.json`), "utf8");
+    await run.host.stop();
+    expect(record + loggedIn(run.home) + JSON.stringify(run.logged)).not.toContain(secret);
+    expect(JSON.parse(record)).toMatchObject({ asksEntry: true, environment: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}` } });
+  }, RUN_BOUND);
+
+  it("does not get in when the front door is started again, which the session's windows do", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")]);
+    const secret = entryOf(run.home);
+    await replaced(run);
+    await listening(port);
+    expect(entryOf(run.home)).toBe(secret);
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(200);
+    expect((await sent(port, { path: "/v1/messages", body: MESSAGES, isStranger: true })).status).toBe(403);
+  }, RUN_BOUND);
+
+  it("finds no open proxy when the session has no secret to give", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain")], (home) => mkdirSync(join(entryFileOf(home), "in the way"), { recursive: true }));
+    expect(readyRecord(run.home).refused).toContain("claude-code-proxy is enabled but did not start");
+    await expect(sent(port, { method: "GET", path: "/health", isStranger: true })).rejects.toThrow();
   }, RUN_BOUND);
 });
 
@@ -1469,7 +1822,7 @@ describe("a model set to the user's own login", () => {
     const { port } = await ownFirst(chained({ opus: [OWN_LOGIN] }));
     const placeholder = { authorization: "Bearer sk-ant-loader-proxy" };
     for (const headers of [{}, placeholder]) {
-      expectRefused(await sent(port, { path: "/v1/messages", headers, body: OWN_BODY }), "sign in to the application itself and start it again");
+      expectRefused(await sent(port, { path: "/v1/messages", headers, body: OWN_BODY }), "this window was opened without it: open a new window, or map the model");
       expect((await sent(port, { method: "GET", path: `/v1/models/${OPUS}`, headers })).status).toBe(404);
     }
     expect(upstream.received).toEqual([]);

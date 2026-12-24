@@ -4,8 +4,9 @@ import { messageOf } from "./error-message.js";
 import type { OwnMemory } from "./own-memory.js";
 import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
-import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, RouteAnswer, Routing, SessionPlan } from "./services.js";
+import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, Pair, RouteAnswer, Routing, SessionEntry, SessionPlan } from "./services.js";
 import type { ProxySettings } from "./settings.js";
+import type { Strangers } from "./strangers.js";
 import { walk, type Request } from "./walk.js";
 import { BodyTooLarge, bodyOf, disconnectSignal, drainedUnread, pairsOf, writeBody } from "./wire.js";
 
@@ -20,7 +21,9 @@ export interface Proxy {
   readonly servedBy: Map<string, string>;
   readonly ownMemory: OwnMemory;
   readonly sessionPlan: () => Promise<SessionPlan>;
-  readonly switchedOff: () => Promise<ReadonlySet<string>>;
+  /** The secret the session's windows ask with, as it stands now. */
+  readonly entry: () => Promise<SessionEntry>;
+  readonly strangers: Strangers;
   readonly writeLog: (lines: readonly LogLine[]) => void;
 }
 
@@ -29,23 +32,29 @@ function written(response: ServerResponse, body: Body): void {
 }
 
 /** An error reply: the status is the deciding answer's, the body and its headers `error_envelope`'s. */
-async function envelope(proxy: Proxy, response: ServerResponse, status: number, replyKind: number, message: string): Promise<void> {
+async function envelope(proxy: Proxy, response: ServerResponse, status: number, replyKind: number, message: string, headers: readonly Pair[] = []): Promise<void> {
   const body = await proxy.anthropic.error_envelope({ argument: { reply_kind: replyKind, message } });
-  writeBody(response, status, body.headers, body.bytes);
+  writeBody(response, status, [...body.headers, ...headers], body.bytes);
 }
 
-/** Answers what C's arrival decided, or false when the request is to be routed. */
+/**
+ * Answers what C's arrival decided, or false when the request is to be routed, its path then without the secret.
+ * @implNote Written over the one that came, so nothing after this can log, answer or send on the secret.
+ */
 async function answeredArrival(proxy: Proxy, incoming: IncomingMessage, response: ServerResponse): Promise<boolean> {
-  const arrival = await proxy.routing.arrival({ argument: { path: incoming.url!, headers: pairsOf(incoming.headers), port: proxy.port } });
+  const { secret, earlier } = await proxy.entry();
+  const arrival = await proxy.routing.arrival({ argument: { path: incoming.url!, headers: pairsOf(incoming.headers), port: proxy.port, secret, earlier_secrets: earlier } });
   if (arrival.kind === proxy.enums.routing.forebay_arrival_kind.FOREBAY_ARRIVAL_HEALTH) {
     response.writeHead(arrival.status, { "content-type": arrival.content_type! });
     response.end(arrival.body!);
     return true;
   }
   if (arrival.kind === proxy.enums.routing.forebay_arrival_kind.FOREBAY_ARRIVAL_REFUSE) {
-    await envelope(proxy, response, arrival.status, arrival.reply_kind, arrival.message!);
+    if (arrival.is_stranger === 1) proxy.strangers.refused(arrival.notice!);
+    await envelope(proxy, response, arrival.status, arrival.reply_kind, arrival.message!, arrival.headers);
     return true;
   }
+  incoming.url = arrival.path!;
   return false;
 }
 
@@ -128,7 +137,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
-  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, switchedOff: proxy.switchedOff, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
+  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, strangers: proxy.strangers, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
   await walk(walker, request, response, signal);
 }
 
