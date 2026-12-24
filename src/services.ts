@@ -372,8 +372,8 @@ export interface Session {
   providers_of(input: { argument: { service: string } }): Promise<{ plugins: readonly PlannedProvider[] }>;
   /** The plugins the user switched off, as the settings last said while `unread` says why they cannot be read. */
   switched_off(input: Record<string, never>): Promise<{ ids: readonly string[]; unread?: string | null }>;
-  /** One of this plugin's settings as it stands, as JSON, neither member for one without a value; `unread` says why it cannot be told. */
-  setting(input: { argument: { key: string } }): Promise<{ json?: string | null; unread?: string | null }>;
+  /** One of this plugin's settings as it stands, as JSON, neither member for one without a value; `unread` says why it cannot be told, `is_lost` 1 when what the user set is missing. */
+  setting(input: { argument: { key: string } }): Promise<{ json?: string | null; unread?: string | null; is_lost: number }>;
   /** The secret the path of every request of this session's windows begins with, refused when there is none, and those of sessions before. */
   entry(input: Record<string, never>): Promise<SessionEntry>;
 }

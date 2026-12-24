@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -253,11 +253,21 @@ function switched(home: Home, id: string, enabled: boolean): void {
   writeFileSync(settingsOf(home), JSON.stringify(settings));
 }
 
-/** Notes that the user chose models, or takes the note away, as the interface does when a choice is stored or the last one goes. */
+/**
+ * Notes that the user chose models, or takes the note away, beside the settings file the tests write the map in, as runtime
+ * does when an interface stores a choice or that there is none.
+ */
 function noteChoice(home: Home, stands: boolean): void {
-  const settings = JSON.parse(readFileSync(settingsOf(home), "utf8"));
-  settings.plugins["claude-code-proxy"] = { ...settings.plugins["claude-code-proxy"], modelsChosen: stands ? true : undefined };
-  writeFileSync(settingsOf(home), JSON.stringify(settings));
+  const file = join(home.base, "application", "config", "settings.json");
+  const settings = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  settings.remembered = stands ? { "claude-code-proxy": { routing: { modelMap: true } } } : undefined;
+  writeFileSync(file, JSON.stringify(settings));
+}
+
+/** Takes every model out, as an interface does. */
+function takeOutAll(home: Home): void {
+  storeByHand(home, {});
+  noteChoice(home, false);
 }
 
 function disable(home: Home, id: string): void {
@@ -1314,7 +1324,7 @@ describe("a session in which the user has chosen no model", () => {
     const { port, run } = await beside(OPUS_NAMED, chained({ opus: [{ provider: "alpha", model: "claude-opus-local" }] }), "hang-handle");
     const running = sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
     while (run.host.service<CallProbe>("alpha", "alpha:probe")!.handledTokens.length === 0) await waited(5);
-    storeByHand(run.home, {});
+    takeOutAll(run.home);
     expect((await running).status).toBeGreaterThanOrEqual(400);
     expect(upstream.received).toEqual([]);
     expect(served(await ask(port))).toBe("the upstream");
@@ -1329,7 +1339,7 @@ describe("a session in which the user has chosen no model", () => {
     const asked = { path: "/v1/messages", headers: LOGIN, body: OWN_BODY };
     const running = sent(port, asked);
     while (probe.handledTokens.length === 0) await waited(5);
-    storeByHand(run.home, {});
+    takeOutAll(run.home);
     probe.turn("plain");
     const answer = await running;
     expect(answer.status, answer.body).toBe(failure === "rate-limited" ? 429 : Number(failure));

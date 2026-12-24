@@ -36,6 +36,8 @@ function profileOf(routing: unknown): RoutingProfile {
 
 const ROUTING = "routing";
 
+const MODELS_LOST = "the models you chose are missing from your settings, so choose them again or start with your own login";
+
 /** What the user chose: the record `model_map` reads, and why it cannot be read now, the one read before then holding. */
 export interface Choice {
   readonly settings: ProxySettings["record"];
@@ -62,7 +64,8 @@ export function modelMapReader(session: Session, { record }: ProxySettings, warn
   let taken = 0;
   return async () => {
     const call = ++begun;
-    const { json, unread } = await session.setting({ argument: { key: ROUTING } });
+    const { json, unread: why, is_lost } = await session.setting({ argument: { key: ROUTING } });
+    const unread = is_lost === 1 ? MODELS_LOST : why;
     if (call < taken) return current;
     taken = call;
     if (unread && unread !== warned) warn(`${unread}; until then the models stay chosen as they were`);
