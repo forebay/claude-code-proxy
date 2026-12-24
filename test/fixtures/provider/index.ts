@@ -47,6 +47,7 @@ interface Probe {
   readonly handledAccounts: (string | null)[];
   /** The models its accounts were asked for. */
   readonly listedFor: string[];
+  readonly handledModels: string[];
 }
 
 /** One of the provider's accounts, from its setting `accounts`: `a=rate-limited,b=stream`, each answering in its own mode. */
@@ -191,7 +192,7 @@ export default {
     const limits = { ...(window === undefined ? {} : { has_context: 1, context: Number(window) }), ...(output === undefined ? {} : { has_output: 1, output: Number(output) }) };
     const accounts = accountsIn(await optionalText(config, "accounts"));
     let offered: readonly string[] | undefined;
-    const probe: Probe = { end: () => end(implementation), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [], handledAccounts: [], listedFor: [] };
+    const probe: Probe = { end: () => end(implementation), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [], handledAccounts: [], listedFor: [], handledModels: [] };
     const waiting = new Map<bigint, () => void>();
     let asks = 0;
     context.services.register(context.service(`${await text(config, "plugin")}:probe`), probe);
@@ -213,6 +214,7 @@ export default {
         const { request, token, account } = input.argument;
         probe.handledAccounts.push(account ?? null);
         probe.handledTokens.push(token);
+        probe.handledModels.push(request.model);
         probe.handledMaxTokens.push(request.has_max_tokens === 1 ? request.max_tokens ?? null : null);
         if (offered !== undefined && !offered.includes(request.model)) return handled("410", name, request, token);
         if (accounts.length > 0) {

@@ -163,7 +163,7 @@ export interface StepAnswer {
 
 /** Who would answer a request for a model, best first; one whose model is null is the application's own service. */
 export interface ResolveAnswer {
-  readonly chain: readonly { readonly model: string | null; readonly name: string | null }[];
+  readonly chain: readonly { readonly provider: string | null; readonly model: string | null; readonly name: string | null }[];
 }
 
 export interface ArrivalAnswer {

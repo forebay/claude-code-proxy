@@ -15,8 +15,10 @@ const MODEL = "claude-sonnet-4-5";
 const MESSAGES = JSON.stringify({ model: MODEL, max_tokens: 16, messages: [{ role: "user", content: "hi" }] });
 const STREAMED_MESSAGES = JSON.stringify({ model: MODEL, max_tokens: 16, stream: true, messages: [{ role: "user", content: "hi" }] });
 const RUN_BOUND = 60_000;
+/** An id that is none of Claude Code's own names, so whoever asks by it picked it; nobody offers it. */
+const PICKED = "unknown-model";
 /** A model's own id, the ids Claude Code writes it as, each other tier, and an id nobody knows. */
-const EVERY_MODEL = [MODEL, "claude-sonnet-4-5-20250929", "claude-sonnet-4-5[1m]", "sonnet", "claude-haiku-4-5", "claude-opus-4-5", "claude-fable-5", "unknown-model"];
+const EVERY_MODEL = [MODEL, "claude-sonnet-4-5-20250929", "claude-sonnet-4-5[1m]", "sonnet", "claude-haiku-4-5", "claude-opus-4-5", "claude-fable-5", PICKED];
 
 interface Logged {
   readonly level: string;
@@ -36,8 +38,8 @@ let upstream: Upstream;
 const running: Running[] = [];
 const blockers: Server[] = [];
 
-/** A choice for another model than the tests ask for. As the only one it stands in for those too, once its provider is there. */
-const chosenElsewhere = (provider: string): Record<string, unknown> => ({ routing: { modelMap: { elsewhere: [{ provider, model: "none" }] } } });
+/** A choice for another name than the tests ask by. As the only one it stands in for those too, once its provider is there. */
+const chosenElsewhere = (provider: string, model = MODEL): Record<string, unknown> => ({ routing: { modelMap: { elsewhere: [{ provider, model }] } } });
 const CHOSEN_ELSEWHERE = chosenElsewhere("alpha");
 const NOTHING_CHOSEN = { routing: {} };
 
@@ -138,6 +140,7 @@ interface CallProbe {
   readonly handledMaxTokens: readonly (bigint | number | null)[];
   readonly handledAccounts: readonly (string | null)[];
   readonly listedFor: readonly string[];
+  readonly handledModels: readonly string[];
 }
 
 interface Change {
@@ -151,12 +154,12 @@ interface Change {
  * Starts zeta at once and zulu 600 ms later unless its settings delay it otherwise, sends a first `/v1/models` while
  * only zeta is offered, and a second once zulu is, which changes the list.
  */
-async function changedDuringARound(zeta: Record<string, unknown>, zulu: Record<string, unknown>): Promise<Change> {
+async function changedDuringARound(zeta: Record<string, unknown>, zulu: Record<string, unknown>, chosen?: Record<string, unknown>): Promise<Change> {
   const port = await freePort();
   let activated = false;
   // Ids that sort after the proxy's: runtime activates in that order, so the proxy listens before they activate.
   const run = started([
-    proxyInstall(port),
+    proxyInstall(port, chosen),
     providerInstall("zeta", "plain", zeta),
     providerInstall("zulu", "plain", { model: "claude-haiku-4-5", activateDelay: "600", ...zulu }),
   ]).then((running) => {
@@ -580,7 +583,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
   }, RUN_BOUND);
 
   it("counts the answer a provider owed a round its budget closed, while the next one waits for it", async () => {
-    const change = await changedDuringARound({ firstAskDelay: "4000", firstAskModel: "claude-opus-4-1", modelsDelay: "300" }, { activateDelay: "2600", modelsDelay: "300" });
+    const change = await changedDuringARound({ firstAskDelay: "4000", firstAskModel: "claude-opus-4-1", modelsDelay: "300" }, { activateDelay: "2600", modelsDelay: "300" }, mapped({ haiku: "zulu/claude-haiku-4-5" }));
     const first = await change.first;
     await waited(1_800);
     const after = await sent(change.port, { method: "GET", path: "/v1/models" });
@@ -718,7 +721,8 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     ["with the window the user set for it", { routing: { defaultContext: 128_000 } }, { max_input_tokens: 128_000 }],
   ])("lists a model whose provider stated no size %s, and one with its sizes as they are", async (_how, settings, sizes) => {
     const port = await freePort();
-    await started([proxyInstall(port, settings), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "small", context: "32768", output: "4096" })]);
+    const chosen = { routing: { ...(settings as { routing?: object }).routing, ...(mapped({ sonnet: `alpha/${MODEL}` }).routing as object) } };
+    await started([proxyInstall(port, chosen), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "small", context: "32768", output: "4096" })]);
 
     const listed = await sent(port, { method: "GET", path: "/v1/models" });
     const looked = await sent(port, { method: "GET", path: `/v1/models/${MODEL}` });
@@ -737,7 +741,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledMaxTokens.map(Number)).toEqual([64_000]);
   }, RUN_BOUND);
 
-  it("looks a model up as a message naming it is answered, an alias and a tier nobody mapped among them", async () => {
+  it("looks a model up as a message naming it is answered, one picked by its id and a tier nobody mapped among them", async () => {
     const port = await freePort();
     await started([proxyInstall(port, mapped({ opus: "alpha/small" })), providerInstall("alpha", "plain", { model: "small", context: "65536" }), providerInstall("beta", "plain", { model: "local-haiku" })]);
     const answering = async (id: string): Promise<string> => {
@@ -745,9 +749,9 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
       return JSON.parse(body).id;
     };
 
-    for (const id of ["opus", "sonnet", "claude-sonnet-4-5", "small"]) expect(await answering(id), id).toBe("small");
-    for (const id of ["haiku", "claude-haiku-4-5", "local-haiku"]) expect(await answering(id), id).toBe("local-haiku");
-    for (const id of ["sonnet", "haiku"]) expect((await sent(port, { path: "/v1/messages", body: asking(id) })).body).toContain(id === "sonnet" ? "served by alpha" : "served by beta");
+    for (const id of ["opus", "sonnet", "claude-sonnet-4-5", "small", "haiku", "claude-haiku-4-5"]) expect(await answering(id), id).toBe("small");
+    expect(await answering("local-haiku")).toBe("local-haiku");
+    for (const id of ["haiku", "local-haiku"]) expect((await sent(port, { path: "/v1/messages", body: asking(id) })).body).toContain(id === "haiku" ? "served by alpha" : "served by beta");
   }, RUN_BOUND);
 
   it("answers C's 404 for a model id whose escape is malformed", async () => {
@@ -830,7 +834,8 @@ describe("what the proxy sends upstream", () => {
     end(run, "claude-code-provider");
 
     expect(before.body).toContain("served by alpha");
-    for (const model of EVERY_MODEL) expect((await sent(port, { path: "/v1/messages", body: asking(model) })).body).toContain("served by alpha");
+    for (const model of EVERY_MODEL.filter((one) => one !== PICKED)) expect((await sent(port, { path: "/v1/messages", body: asking(model) })).body).toContain("served by alpha");
+    expectRefused(await sent(port, { path: "/v1/messages", body: asking(PICKED) }), `so nothing serves ${PICKED}`);
     expect(upstream.received).toHaveLength(0);
   }, RUN_BOUND);
 
@@ -922,16 +927,18 @@ describe("what the proxy sends upstream", () => {
 
   it("is told of in the log once another of two providers of one unmapped model serves it", async () => {
     const port = await freePort();
-    const run = await started([proxyInstall(port), providerInstall("alpha", "plain", { modelsDelay: "1500" }), providerInstall("beta", "plain")]);
+    const model = "plain-large";
+    const run = await started([proxyInstall(port, chosenElsewhere("alpha", "none")), providerInstall("alpha", "plain", { model, modelsDelay: "1500" }), providerInstall("beta", "plain", { model })]);
+    const ask = (): Promise<Answer> => sent(port, { path: "/v1/messages", body: asking(model) });
 
-    const first = await sent(port, { path: "/v1/messages", body: MESSAGES });
+    const first = await ask();
     await waited(2_000);
-    const later = [await sent(port, { path: "/v1/messages", body: MESSAGES }), await sent(port, { path: "/v1/messages", body: MESSAGES })];
+    const later = [await ask(), await ask()];
     await run.host.stop();
 
     expect(first.body).toContain("served by beta");
     for (const answer of later) expect(answer.body).toContain("served by alpha");
-    expect(loggedIn(run.home).split(`alpha served ${MODEL}, which beta served before`).length - 1).toBe(1);
+    expect(loggedIn(run.home).split(`alpha served ${model}, which beta served before`).length - 1).toBe(1);
   }, RUN_BOUND);
 
   it("is no model another provider offers while the one it is mapped to has not answered", async () => {
@@ -1525,6 +1532,11 @@ describe("the model map the user changes while windows are open", () => {
 
 describe("a provider that cannot serve its model", () => {
   const KEY_LINE = `forebay: The key for ${MODEL} was refused, so another one answers until you change it.`;
+  /** A model of the same provider whose id holds the slot's name, as another vendor's behind one plugin does. */
+  const OTHER_VENDORS = "home/my-sonnet";
+  /** The least time after which a prompt whose model nobody offers has the providers asked anew. */
+  const BETWEEN_ASKS = 3_100;
+  const GONE = `${MODEL} is chosen, but alpha does not offer it: choose another model in the interface, which claude-code-loader opens`;
   const probe = (run: Running): CallProbe => run.host.service<CallProbe>("alpha", "alpha:probe")!;
 
   async function ordered(mode: string, beta = "plain"): Promise<{ port: number; run: Running }> {
@@ -1594,11 +1606,51 @@ describe("a provider that cannot serve its model", () => {
     const port = await freePort();
     const run = await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain")]);
     expect(served(await sent(port, { path: "/v1/messages", body: MESSAGES }))).toBe("served by alpha");
-    probe(run).offer(["claude-sonnet-5"]);
-    expect(JSON.parse((await sent(port, { path: "/v1/messages", body: MESSAGES })).body)).toMatchObject({ model: "claude-sonnet-5" });
-    expect(listedIds((await sent(port, { method: "GET", path: "/v1/models" })).body)).toEqual(["claude-sonnet-5"]);
-    probe(run).offer([]);
-    expect((await sent(port, { path: "/v1/messages", body: MESSAGES })).status).toBe(410);
+    probe(run).offer([OTHER_VENDORS]);
+    expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), GONE);
+    expect(listedIds((await sent(port, { method: "GET", path: "/v1/models" })).body)).toEqual([OTHER_VENDORS]);
+    probe(run).offer([OTHER_VENDORS, MODEL]);
+    await waited(BETWEEN_ASKS);
+    expect(JSON.parse((await sent(port, { path: "/v1/messages", body: MESSAGES })).body)).toMatchObject({ model: MODEL });
+  }, RUN_BOUND);
+
+  it("gets nothing of a prompt for a chosen model that went or is mistyped, not even a count, whatever else it offers", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain")]);
+    probe(run).offer([OTHER_VENDORS]);
+    for (let count = 0; count < 2; count++) {
+      for (const path of ["/v1/messages", "/v1/messages/count_tokens"]) expectRefused(await sent(port, { path, body: MESSAGES }), GONE);
+      expectRefused(await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES }), GONE);
+    }
+    probe(run).offer([OTHER_VENDORS, MODEL]);
+    storeByHand(run.home, { sonnet: [{ provider: "alpha", model: `${MODEL}x` }] });
+    expectRefused(await sent(port, { path: "/v1/messages", body: MESSAGES }), `${MODEL}x is chosen for ${MODEL}, but alpha does not offer it`);
+    expect((await sent(port, { method: "GET", path: `/v1/models/${MODEL}` })).status).toBe(404);
+    expect(probe(run).handledModels.filter((model) => model !== MODEL)).toEqual([]);
+  }, RUN_BOUND);
+
+  it("answers for a model picked by its id alone, whatever is chosen for a name it holds, and is replaced by none once it went", async () => {
+    const port = await freePort();
+    const chosen = chained({ sonnet: [{ provider: "alpha", model: MODEL }, { provider: "beta", model: "small" }], default: [ALPHA] });
+    const run = await started([proxyInstall(port, chosen), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "small" })]);
+    const ask = async (model: string): Promise<Answer> => sent(port, { path: "/v1/messages", body: asking(model) });
+    probe(run).offer([MODEL, OTHER_VENDORS]);
+    await sent(port, { path: "/v1/messages", body: asking(OTHER_VENDORS) });
+    await waited(BETWEEN_ASKS);
+    expect(JSON.parse((await ask(OTHER_VENDORS)).body)).toMatchObject({ model: OTHER_VENDORS });
+    expect(served(await ask("small"))).toBe("served by beta");
+    probe(run).offer([MODEL]);
+    expectRefused(await ask(OTHER_VENDORS), `${OTHER_VENDORS} is chosen, but alpha does not offer it: choose another model`);
+    expectRefused(await ask(OTHER_VENDORS), `no running provider offers ${OTHER_VENDORS}: choose another model`);
+    expect(probe(run).handledModels.filter((model) => model === MODEL)).toEqual([]);
+  }, RUN_BOUND);
+
+  it("leaves a prompt to the next one the user chose while its own model is gone", async () => {
+    const { port, run } = await ordered("plain");
+    probe(run).offer([OTHER_VENDORS]);
+    expect(served(await sent(port, { path: "/v1/messages", body: MESSAGES }))).toBe("served by beta");
+    expect(JSON.parse((await sent(port, { method: "GET", path: `/v1/models/${MODEL}` })).body)).toMatchObject({ id: MODEL });
+    expect(probe(run).handledModels.filter((model) => model !== MODEL)).toEqual([]);
   }, RUN_BOUND);
 });
 
@@ -1720,8 +1772,16 @@ describe("two plugins that go by one provider name", () => {
     expect([(await ask(port, "opus")).status, calls()]).toEqual([200, [1, 1]]);
     disable(run.home, "alpha");
     const refused = await ask(port, "sonnet");
-    expectRefused(refused, "switched off");
+    expect([refused.status, refused.body]).toEqual([503, expect.stringContaining("the provider alpha is switched off, so nothing serves sonnet: switch it on again")]);
     expect([(await ask(port, "opus")).status, calls()]).toEqual([200, [1, 2]]);
+  }, RUN_BOUND);
+
+  it("are neither asked for a model of the one that has not answered, which it is asked for once it did", async () => {
+    const { port, calls } = await twins({ model: "zeta-large", modelsDelay: "6000" }, { sonnet: [ALPHA], opus: [{ provider: "alpha", model: "zeta-large" }] });
+    expectRefused(await ask(port, "opus"), "a provider has not answered yet which models it serves");
+    expect([(await ask(port, "sonnet")).status, calls()]).toEqual([200, [1, 0]]);
+    await waited(6_500);
+    expect([(await ask(port, "opus")).status, calls()]).toEqual([200, [1, 1]]);
   }, RUN_BOUND);
 
   it("are neither asked for a model both offer, which names them, whichever is switched off", async () => {
@@ -1852,9 +1912,10 @@ describe("a model set to the user's own login", () => {
 
   it("is reached by no model the user set elsewhere, and by an unset one only when it comes first", async () => {
     const { port } = await ownFirst(chained({ opus: [ALPHA, OWN_LOGIN], sonnet: [OWN_LOGIN] }));
-    for (const model of [OPUS, MODEL.replace("sonnet", "haiku"), "unknown-model"]) {
+    for (const model of [OPUS, MODEL.replace("sonnet", "haiku")]) {
       expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(model) })), model).toBe("served by alpha");
     }
+    expectRefused(await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking(PICKED) }), `no running provider offers ${PICKED}`);
     expect(upstream.received).toEqual([]);
     expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: asking("claude-sonnet-5-5") }))).toBe("the upstream");
   }, RUN_BOUND);
