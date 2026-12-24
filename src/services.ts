@@ -127,6 +127,7 @@ export interface StepArgument {
   /** Left out until a step asks for it. */
   readonly session?: SessionPlan;
   readonly own_service: OwnServiceArgument;
+  readonly pick_model: string;
 }
 
 export interface StepAnswer {

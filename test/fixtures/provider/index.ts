@@ -106,6 +106,15 @@ function brieflyLimited(calls: number, name: string, request: { model: string },
   return { kind: FAILURE, failure: { status: 429, headers: [{ name: "retry-after", value: "1" }], body: `{"limited":"${name}"}` } };
 }
 
+/**
+ * An account whose limit of a moment is followed by a long one: the first call that names it meets that limit, and any later
+ * is refused from the provider's own notes, which name no account.
+ */
+function limitedAgain(named: number, name: string): { readonly answer: object; readonly isNamed: boolean } {
+  const headers = [{ name: "retry-after", value: named === 0 ? "1" : "20" }];
+  return { answer: { kind: FAILURE, failure: { status: 429, headers, body: `{"limited":"${name}"}` } }, isNamed: named < 2 };
+}
+
 function handled(mode: string, name: string, request: { model: string }, token: bigint): object {
   if (mode === "plain") {
     return { kind: RESPONSE, response: { id: "msg_test", model: request.model, stop_reason: "end_turn", content: [{ kind: 1, text: `served by ${name}` }] } };
@@ -219,6 +228,10 @@ export default {
         if (offered !== undefined && !offered.includes(request.model)) return handled("410", name, request, token);
         if (accounts.length > 0) {
           const asked = accounts.find(({ id }) => id === (account ?? accounts[0]!.id))!;
+          if (asked.mode === "limited-again") {
+            const { answer, isNamed } = limitedAgain(probe.handledAccounts.filter((one) => one === asked.id).length, name);
+            return { ...answer, ...(isNamed ? { account: asked.id } : {}) };
+          }
           const served = asked.mode === "briefly-limited" ? brieflyLimited(probe.handledTokens.length, `${name} on ${asked.id}`, request, token) : handled(asked.mode, `${name} on ${asked.id}`, request, token);
           return { ...served, account: asked.id };
         }

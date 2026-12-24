@@ -1307,9 +1307,11 @@ describe("a session in which the user has chosen no model", () => {
     expect(handled()).toBe(0);
   }, RUN_BOUND);
 
-  it("tells a window that asks for a provider's model by its name to open a new one", async () => {
+  it("tells a window that asks for a provider's model what to do, which is a new window for a slot's name and another pick for a picked model", async () => {
     const { port, handled } = await beside(PROVIDERS["with models"]!);
-    for (const model of ["opus", "a-model-of-alpha"]) expectRefused(await ask(port, LOGIN, model), `no model is chosen, so your Claude login answers, and ${model} is none of its models: open a new window`);
+    const refused = (model: string): string => `no model is chosen, so your Claude login answers, and ${model} is none of its models`;
+    expectRefused(await ask(port, LOGIN, "opus"), `${refused("opus")}: open a new window`);
+    expectRefused(await ask(port, LOGIN, "a-model-of-alpha"), `${refused("a-model-of-alpha")}: pick one of them with /model, then send the prompt again`);
     expect(upstream.received).toEqual([]);
     expect(handled()).toBe(0);
   }, RUN_BOUND);
@@ -1640,8 +1642,8 @@ describe("a provider that cannot serve its model", () => {
     expect(JSON.parse((await ask(OTHER_VENDORS)).body)).toMatchObject({ model: OTHER_VENDORS });
     expect(served(await ask("small"))).toBe("served by beta");
     probe(run).offer([MODEL]);
-    expectRefused(await ask(OTHER_VENDORS), `${OTHER_VENDORS} is chosen, but alpha does not offer it: choose another model`);
-    expectRefused(await ask(OTHER_VENDORS), `no running provider offers ${OTHER_VENDORS}: choose another model`);
+    expectRefused(await ask(OTHER_VENDORS), `${OTHER_VENDORS} is chosen, but alpha does not offer it: pick another model with /model, then send the prompt again`);
+    expectRefused(await ask(OTHER_VENDORS), `no running provider offers ${OTHER_VENDORS}: pick another model with /model, or sign in to a provider that offers it`);
     expect(probe(run).handledModels.filter((model) => model === MODEL)).toEqual([]);
   }, RUN_BOUND);
 
@@ -1748,6 +1750,14 @@ describe("a provider with several accounts", () => {
     const { port, run } = await withAccounts("one=rate-limited,two=plain", "accounts-unreadable");
     expect(served(await sent(port, { path: "/v1/messages", body: MESSAGES }))).toBe("served by beta");
     expect(accountsOf(run).handledAccounts).toEqual([null]);
+  }, RUN_BOUND);
+
+  it("has another account answer all that waited for one that is limited again, though the provider names it to the first alone", async () => {
+    const { port, run } = await withAccounts("one=limited-again,two=plain");
+    const answers = await Promise.all(Array.from({ length: 5 }, () => sent(port, { path: "/v1/messages", body: MESSAGES })));
+    expect(answers.map(served)).toEqual(Array.from({ length: 5 }, () => "served by alpha on two"));
+    expect(accountsOf(run).handledAccounts.filter((account) => account === "one")).toHaveLength(5);
+    expect(accountsOf(run, "beta").handledTokens).toEqual([]);
   }, RUN_BOUND);
 
   it("moves two windows on alike when both meet the limit at once", async () => {

@@ -79,7 +79,8 @@ and back once the last one is taken out, unless it was opened while models were 
 which are none of the login's models, and is told to open a new window. A prompt that is on its way to a provider when the
 last choice goes never goes on to the login, and Claude Code is told not to repeat it; one
 it repeats after a failure from before that looks like a new prompt, which nobody can tell from one. What is refused meanwhile, each saying that no model is chosen and how to choose one: a window that was opened
-without the login, and one that asks for a provider's model by its name.
+without the login, and one that asks for a provider's model, which is told to pick one of the login's with `/model`, since Claude
+Code keeps the pick for new windows.
 
 **Once anything is chosen**, a request that carries a prompt reaches the upstream only for a model the user set to their own
 login, below. The decision is `routing.step`'s, over the slots `catalog_read` answers and, before anything is refused, over
@@ -87,7 +88,7 @@ what runtime's `session` tells of every enabled `forebay.provider`.
 
 | the provider that would serve the model | the model, or any other, chosen |
 | --- | --- |
-| runs | served by the slot's, or by the default; a model picked by its id with `/model` answers itself |
+| runs | served by the slot's, or by the default; a model picked by its id with `/model` answers itself, and a refusal of one names that command, since Claude Code keeps the pick for new windows |
 | runs, but no longer offers the chosen model, or never did | 503 "does not offer it", naming the chosen model, or the next target |
 | has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet", and 10 s after it was first asked "has not answered", naming it |
 | ran in this session and left | 503 "is not running", naming it |
