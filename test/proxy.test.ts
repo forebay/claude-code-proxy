@@ -1432,6 +1432,21 @@ describe("the model map the user changes while windows are open", () => {
     expect(served(await ask(port, "default"))).toBe("served by beta");
   }, RUN_BOUND);
 
+  it.each(["fable", "swift"])("leaves whoever asks by the name of the tier %s to the default once it is taken out", async (tier) => {
+    const port = await freePort();
+    const { modelMap } = chained({ sonnet: [ALPHA], [tier]: [BETA] }).routing as { modelMap: unknown };
+    const routing = { modelMap, ...(tier === "swift" ? { tierOrder: ["opus", tier] } : {}) };
+    const run = await started([proxyInstall(port, { routing }), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: BETA_MODEL })]);
+    const everyName = [tier, `claude-${tier}-5-1`];
+    for (const name of everyName) expect(served(await ask(port, name)), name).toBe("served by beta");
+    const file = run.home.installs.find(({ id }) => id === "claude-code-proxy")!.settings_file;
+    writeFileSync(file, JSON.stringify({ routing: { ...routing, modelMap: { sonnet: [ALPHA] } } }));
+    for (const name of everyName) {
+      expect(served(await ask(port, name)), name).toBe("served by alpha");
+      expect((await sent(port, { method: "GET", path: `/v1/models/${name}` })).status, name).toBe(200);
+    }
+  }, RUN_BOUND);
+
   it("leaves an answer that is running as it is", async () => {
     const { port, run } = await both({ sonnet: [ALPHA] }, "hang");
     const running = sent(port, { path: "/v1/messages", body: JSON.stringify({ ...JSON.parse(asking("sonnet")), stream: true }) });
