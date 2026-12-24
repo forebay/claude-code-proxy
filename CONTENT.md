@@ -73,26 +73,36 @@ capability by id through its context, and reads its settings and writes its log 
 
 ## What reaches the upstream
 
-A request that carries a prompt reaches it only for a model the user set to their own login, below, or while the user
-mapped no model and this session was to run no provider. The decision is `routing.step`'s, over the slots `catalog_read` answers and, before anything goes upstream or
-is refused, over what runtime's `session` tells of every enabled `forebay.provider`.
+**While the user has chosen no model, their own Claude login answers**, whichever providers are installed and whether or not
+they have models, and no provider gets a prompt. Every window, one that was open before too, follows with its next prompt once
+a model is chosen, and back once the last one is taken out; a prompt that is on its way to a provider then never goes on to
+the login. What is refused meanwhile, each saying that no model is chosen and how to choose one: a window that was opened
+without the login, and one that asks for a provider's model by its name.
 
-| the provider that would serve the model | nothing mapped | the model, or any other, mapped |
-| --- | --- | --- |
-| runs | served by it | served by the slot's, or by the default |
-| has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet", and 10 s after it was first asked "has not answered" | the same, naming it |
-| ran in this session and left | 503 "is not running", naming it | the same |
-| was to run and is starting, late, paused or not reached yet | 503 "is not there yet", naming it and the reason the window was told | the same |
-| was to run and was given up, could not start or was left out | 503 "is not running", naming it and the reason | the same |
-| runs, but the user switched it off | 503 "is switched off", naming it and how to go on | the same, or the next target |
-| was enabled after the session began | the upstream | 503 naming it and what to do |
-| was never to run in this session | the upstream | 503 "is not running", naming it |
-| cannot be told, as the session's records cannot be read | 503 saying so | the same |
+**Once anything is chosen**, a request that carries a prompt reaches the upstream only for a model the user set to their own
+login, below. The decision is `routing.step`'s, over the slots `catalog_read` answers and, before anything is refused, over
+what runtime's `session` tells of every enabled `forebay.provider`.
+
+| the provider that would serve the model | the model, or any other, chosen |
+| --- | --- |
+| runs | served by the slot's, or by the default |
+| has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet", and 10 s after it was first asked "has not answered", naming it |
+| ran in this session and left | 503 "is not running", naming it |
+| was to run and is starting, late, paused or not reached yet | 503 "is not there yet", naming it and the reason the window was told |
+| was to run and was given up, could not start or was left out | 503 "is not running", naming it and the reason |
+| runs, but the user switched it off | 503 "is switched off", naming it and how to go on, or the next target |
+| was enabled after the session began | 503 naming it and what to do |
+| was never to run in this session | 503 "is not running", naming it |
+| cannot be told, as the session's records cannot be read | 503 "is not running", naming it |
+
+**A choice that cannot be read is no missing one.** Settings that are damaged, or gone after they were there, leave the models
+as they were chosen last. When none was, every prompt is a 503 saying what to repair, since the user may just have chosen a
+provider; only in a session without any provider does the login go on answering, as nobody else can be meant.
 
 A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
-the log says; a batch and any other prompt is a 400 but in that one case, and so is every other request that came with a
-body and every other write; a map that cannot be read makes all of them a 503 saying why. In that
-one case `/v1/models`, a lookup and a body C cannot read go upstream too, as without the proxy. `/v1/messages/`, a
+the log says; a batch and any other prompt is a 400, and so is every other request that came with a body and every other
+write, unless every model it names goes to the login; a map that cannot be read makes all of them a 503 saying why. While
+nothing is chosen `/v1/models`, a lookup and a body C cannot read go upstream too, as without the proxy. `/v1/messages/`, a
 doubled slash and an escaped path are the same request as `/v1/messages`.
 
 Claude Code repeats a 503 for over a minute without showing it, so each carries `x-should-retry: false` but "has not
