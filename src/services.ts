@@ -33,6 +33,7 @@ export interface CatalogProvider {
   readonly has_ranking?: number;
   readonly ranking?: readonly string[];
   readonly default_model?: string | null;
+  readonly asked_headers?: readonly string[];
 }
 
 export interface RoutingProfile {

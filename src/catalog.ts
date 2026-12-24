@@ -1,5 +1,5 @@
 import { messageOf } from "./error-message.js";
-import type { CatalogEventAnswer, CatalogEventArgument, CatalogModel, CatalogProvider, CatalogTimer, Handle, LogLine, Connector, Routing, RoutingEnums, RoutingProfile, Slot } from "./services.js";
+import type { CatalogEventAnswer, CatalogEventArgument, CatalogModel, CatalogProvider, CatalogTimer, Handle, LogLine, Connector, Routing, RoutingEnums, RoutingProfile, Slot, Pair } from "./services.js";
 import type { Choice } from "./settings.js";
 
 /** What routing reads of the providers as the catalog stands. */
@@ -87,6 +87,7 @@ export class Catalog {
   #takenReading = 0;
   readonly #readings = new Set<Promise<void>>();
   #byName = new Map<string, Connector>();
+  readonly #askedHeaders = new WeakMap<Connector, ReadonlySet<string>>();
   #named = 0;
   #released = false;
 
@@ -170,6 +171,12 @@ export class Catalog {
   /** Settles once the models were asked for anew, or an open round that asks for them closed, as a step that found none wants. */
   async refreshed(): Promise<void> {
     await this.#requested(this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_NO_MODEL);
+  }
+
+  /** Those of the client's headers the connector asked for, the only ones it is handed: any other may tell of the user. */
+  headersFor(connector: Connector, headers: readonly Pair[]): Pair[] {
+    const asked = this.#askedHeaders.get(connector);
+    return headers.filter(({ name }) => asked?.has(name.toLowerCase()));
   }
 
   /** Ends what the catalog does, and settles once no reading of the settings runs any more. */
@@ -319,7 +326,9 @@ export class Catalog {
   async #asked(round: number, implementation: string): Promise<void> {
     let facts: EventFacts;
     try {
-      const { provider, models, has_ranking, ranking, default_model } = await this.#byName.get(implementation)!.models({});
+      const connector = this.#byName.get(implementation)!;
+      const { provider, models, has_ranking, ranking, default_model, asked_headers } = await connector.models({});
+      this.#askedHeaders.set(connector, new Set((asked_headers ?? []).map((name) => name.toLowerCase())));
       facts = { kind: this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_ANSWERED, round, implementation, models: { provider, models, has_ranking, ranking, default_model } };
     } catch (error) {
       facts = { kind: this.#options.enums.forebay_catalog_event_kind.FOREBAY_CATALOG_ANSWERED, round, implementation, failed: 1, message: detailOrMessageOf(error) };

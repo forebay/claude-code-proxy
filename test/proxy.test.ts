@@ -141,6 +141,7 @@ interface CallProbe {
   readonly handledAccounts: readonly (string | null)[];
   readonly listedFor: readonly string[];
   readonly handledModels: readonly string[];
+  readonly handledHeaders: readonly (readonly string[])[];
 }
 
 interface Change {
@@ -354,6 +355,27 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(answer.body).toContain("event: message_start");
     expect(answer.body).toContain("streamed by alpha");
     expect(answer.body).toContain("event: message_stop");
+  }, RUN_BOUND);
+
+  it("hands a connector the client's headers it asked for and no other, never one that carries a login", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "as-asked")]);
+    const headers = { "x-asked": "1", cookie: "a=b", "x-claude-code-session-id": "s", "user-agent": "claude-cli/2.1" };
+
+    const answer = await sent(port, { path: "/v1/messages", headers, body: MESSAGES });
+
+    expect(answer.status, answer.body).toBe(200);
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledHeaders).toEqual([["x-asked"]]);
+  }, RUN_BOUND);
+
+  it.each(["unknown-block", "unknown-answer"])("goes on to the next provider past an answer it does not know, %s, whose stream it lets go", async (mode) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chainOfBoth()), providerInstall("alpha", mode), providerInstall("beta", "stream")]);
+
+    const answer = await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
+
+    expect(answer.body).toContain("streamed by beta");
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.released).toBe(1);
   }, RUN_BOUND);
 
   it("falls from a rate-limited first provider to the second", async () => {

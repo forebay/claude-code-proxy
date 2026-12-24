@@ -2,7 +2,7 @@ import type { ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf, UNKNOWN_ANSWER } from "./error-message.js";
 import type { OwnService } from "./own-service.js";
-import { Relay } from "./relay.js";
+import { Relay, released } from "./relay.js";
 import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Connector, ConnectorHandleAnswer, Report, Routing, SessionPlan, StepAnswer, StepArgument } from "./services.js";
 import type { ProxySettings } from "./settings.js";
 import type { Strangers } from "./strangers.js";
@@ -181,7 +181,7 @@ async function underToken<Answer>(exchange: Exchange, connector: Connector, call
 async function handled(exchange: Exchange, connector: Connector, answer: StepAnswer, token: bigint): Promise<ConnectorHandleAnswer> {
   const account = typeof answer.account === "string" ? { account: answer.account } : {};
   try {
-    return await connector.handle({ argument: { request: requestFor(exchange, answer), headers: exchange.request.headers, token, ...account } });
+    return await connector.handle({ argument: { request: requestFor(exchange, answer), headers: exchange.walker.catalog.headersFor(connector, exchange.request.headers), token, ...account } });
   } catch (error) {
     return { kind: exchange.walker.enums.connector.forebay_connector_handle_kind.FOREBAY_CONNECTOR_HANDLE_THROWN, message: messageOf(error) };
   }
@@ -280,6 +280,7 @@ async function answered(exchange: Exchange, connector: Connector, served: Connec
   if (served.kind === enums.connector.forebay_connector_handle_kind.FOREBAY_CONNECTOR_HANDLE_STREAM) {
     return exchange.relay.relayed(connector, served.stream, token, new ToldFirst(toTell(exchange), enums.anthropic));
   }
+  if (served.stream !== undefined && served.stream !== null) await released(connector, served.stream);
   return { kind: enums.routing.forebay_report_kind.FOREBAY_REPORT_THROWN, message: served.message ?? UNKNOWN_ANSWER };
 }
 
