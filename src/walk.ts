@@ -20,10 +20,6 @@ export interface Walker {
   readonly servedBy: Map<string, string>;
   /** The providers the session was to run, as they stand at the call. */
   readonly sessionPlan: () => Promise<SessionPlan>;
-  /** The plugins the user switched off by now, to whose providers no request is sent. */
-  readonly switchedOff: () => Promise<ReadonlySet<string>>;
-  /** The settings record with the model map as the user has it now. */
-  readonly modelMap: () => Promise<unknown>;
   readonly strangers: Strangers;
   readonly writeLog: (lines: readonly LogLine[]) => void;
   readonly passThrough: () => Promise<void>;
@@ -307,15 +303,8 @@ async function performed(exchange: Exchange, answer: StepAnswer): Promise<Report
 
 /** What the first step reads: a listing waits for the round it lists, any other for one only when C says so. */
 async function firstSnapshot(walker: Walker, request: Request): Promise<Snapshot> {
-  await followed(walker);
+  await walker.catalog.follow();
   return request.answerHere === undefined ? walker.catalog.standing() : walker.catalog.current();
-}
-
-/** Has the catalog go by what the user chose by now. */
-async function followed({ catalog, switchedOff, modelMap }: Walker): Promise<void> {
-  const [withheld, settings] = await Promise.all([switchedOff(), modelMap()]);
-  catalog.withhold(withheld);
-  catalog.follow(settings);
 }
 
 /**
@@ -323,7 +312,7 @@ async function followed({ catalog, switchedOff, modelMap }: Walker): Promise<voi
  * @implNote A target may take minutes to fail, in which the user may take the next one out, their own login above all.
  */
 async function snapshotNow(walker: Walker): Promise<Snapshot> {
-  await followed(walker);
+  await walker.catalog.follow();
   return walker.catalog.standing();
 }
 

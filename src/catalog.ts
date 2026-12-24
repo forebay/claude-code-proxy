@@ -18,6 +18,10 @@ export interface CatalogOptions {
   readonly enums: RoutingEnums;
   readonly profile: RoutingProfile;
   readonly settings: unknown;
+  /** The settings record with the model map as the user has it now. */
+  readonly modelMap: () => Promise<unknown>;
+  /** The plugins the user switched off by now. */
+  readonly switchedOff: () => Promise<ReadonlySet<string>>;
   readonly writeLog: (lines: readonly LogLine[]) => void;
   readonly now: () => number;
 }
@@ -78,6 +82,8 @@ export class Catalog {
   readonly #offers = new Map<string, Offer>();
   #withheld: ReadonlySet<string> = new Set();
   #settings: unknown;
+  #begunReading = 0;
+  #takenReading = 0;
   #byName = new Map<string, Provider>();
   #named = 0;
   #released = false;
@@ -107,9 +113,18 @@ export class Catalog {
     return this.#read();
   }
 
-  /** Has routing take the providers of these plugins for ones that are not there, from the next read on until they are named no more. */
-  withhold(plugins: ReadonlySet<string>): void {
-    this.#withheld = plugins;
+  /**
+   * Has routing go by what the user chose by now, from the next read on: the model map, and the providers switched off, which
+   * it takes for ones that are not there.
+   * @implNote Requests share the catalog, so of two readings at once the one begun later counts, whichever ends first.
+   */
+  async follow(): Promise<void> {
+    const reading = (this.#begunReading += 1);
+    const [withheld, settings] = await Promise.all([this.#options.switchedOff(), this.#options.modelMap()]);
+    if (reading < this.#takenReading) return;
+    this.#takenReading = reading;
+    this.#withheld = withheld;
+    this.#settings = settings;
   }
 
   /** The name the plugin's provider goes by, which it may have chosen freely, or the plugin's id while it answered none. */
@@ -128,11 +143,6 @@ export class Catalog {
     if (second !== undefined) return `the plugins ${this.#options.pluginOf(first!)} and ${this.#options.pluginOf(second)} both offer ${model} as ${name}`;
     if (first === undefined) return named.length > 1 ? `no plugin that goes by ${name} offers ${model}` : `the provider ${name} is not running any more`;
     return this.#isWithheld(first) ? `the provider ${name} was switched off` : first;
-  }
-
-  /** Has routing read the model map from this settings record, from the next read on. */
-  follow(settings: unknown): void {
-    this.#settings = settings;
   }
 
   /** Has the providers asked anew for their models, once one says that a model it listed is no more. */

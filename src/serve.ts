@@ -21,8 +21,6 @@ export interface Proxy {
   readonly servedBy: Map<string, string>;
   readonly ownMemory: OwnMemory;
   readonly sessionPlan: () => Promise<SessionPlan>;
-  readonly switchedOff: () => Promise<ReadonlySet<string>>;
-  readonly modelMap: () => Promise<unknown>;
   /** The secret the session's windows ask with, as it stands now. */
   readonly entry: () => Promise<SessionEntry>;
   readonly strangers: Strangers;
@@ -139,7 +137,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
-  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, switchedOff: proxy.switchedOff, modelMap: proxy.modelMap, strangers: proxy.strangers, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
+  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, strangers: proxy.strangers, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
   await walk(walker, request, response, signal);
 }
 
