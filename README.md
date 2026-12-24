@@ -57,6 +57,9 @@ capability by id through its context, and reads its settings and writes its log 
   Each provider call carries a random token, and the provider's `cancel` is called with it when the client goes away
   before `handle` answered or before the stream it answered was released, so the vendor's request ends at once: before
   the first byte, while `next` waits and between two events.
+  A provider's answer is reported with the account it came from, a failure too. When the step then asks for the provider's accounts, they
+  are handed over as the provider lists them, and the next step says which one the same request goes to. A provider that cannot
+  list them counts as having none, and the log says so.
 - `src/relay.ts`: a provider's stream through `anthropic.stream_encode`, one encoder per provider, and the error event
   C names when it fails after bytes went out; the stream is freed through the provider's `release_stream` when it
   offers one, a client going away included.
@@ -74,26 +77,43 @@ capability by id through its context, and reads its settings and writes its log 
 
 ## What reaches the upstream
 
-A request that carries a prompt reaches it only for a model the user set to their own login, below, or while the user
-mapped no model and this session was to run no provider. The decision is `routing.step`'s, over the slots `catalog_read` answers and, before anything goes upstream or
-is refused, over what runtime's `session` tells of every enabled `forebay.provider`.
+**While the user has chosen no model, their own Claude login answers**, whichever providers are installed and whether or not
+they have models, and no provider gets a prompt. A window that is open follows with its next prompt once a model is chosen,
+and back once the last one is taken out, unless it was opened while models were chosen: it then asks by the tiers' names,
+which are none of the login's models, and is told to open a new window. A prompt that is on its way to a provider when the
+last choice goes never goes on to the login, and Claude Code is told not to repeat it; one
+it repeats after a failure from before that looks like a new prompt, which nobody can tell from one. What is refused meanwhile, each saying that no model is chosen and how to choose one: a window that was opened
+without the login, and one that asks for a provider's model, which is told to pick one of the login's with `/model`, since Claude
+Code keeps the pick for new windows.
 
-| the provider that would serve the model | nothing mapped | the model, or any other, mapped |
-| --- | --- | --- |
-| runs | served by it | served by the slot's, or by the default |
-| has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet", and 10 s after it was first asked "has not answered" | the same, naming it |
-| ran in this session and left | 503 "is not running", naming it | the same |
-| was to run and is starting, late, paused or not reached yet | 503 "is not there yet", naming it and the reason the window was told | the same |
-| was to run and was given up, could not start or was left out | 503 "is not running", naming it and the reason | the same |
-| runs, but the user switched it off | 503 "is switched off", naming it and how to go on | the same, or the next target |
-| was enabled after the session began | the upstream | 503 naming it and what to do |
-| was never to run in this session | the upstream | 503 "is not running", naming it |
-| cannot be told, as the session's records cannot be read | 503 saying so | the same |
+**Once anything is chosen**, a request that carries a prompt reaches the upstream only for a model the user set to their own
+login, below. The decision is `routing.step`'s, over the slots `catalog_read` answers and, before anything is refused, over
+what runtime's `session` tells of every enabled `forebay.provider`.
+
+| the provider that would serve the model | the model, or any other, chosen |
+| --- | --- |
+| runs | served by the slot's, or by the default; a model picked by its id with `/model` answers itself, and a refusal of one names that command, since Claude Code keeps the pick for new windows |
+| runs, but no longer offers the chosen model, or never did | 503 "does not offer it", naming the chosen model, or the next target |
+| has not answered which models it serves, or its answer was refused | waits for the round, 2 s at most, then 503 "has not answered yet", and 10 s after it was first asked "has not answered", naming it |
+| ran in this session and left | 503 "is not running", naming it |
+| was to run and is starting, late, paused or not reached yet | 503 "is not there yet", naming it and the reason the window was told |
+| was to run and was given up, could not start or was left out | 503 "is not running", naming it and the reason |
+| runs, but the user switched it off | 503 "is switched off", naming it and how to go on, or the next target |
+| was enabled after the session began | 503 naming it and what to do |
+| was never to run in this session | 503 "is not running", naming it |
+| cannot be told, as the session's records cannot be read | 503 "is not running", naming it |
+
+**A choice that cannot be read is no missing one.** Settings that are damaged, or gone after they were there, leave the models
+as they were chosen last. When none was, every prompt is a 503 saying what to repair, since the user may just have chosen a
+provider, and so it is in a session that starts after the chosen models went missing, which the note
+runtime keeps of the remembered setting `routing.modelMap` tells: the user chooses them again, or picks "Start with your
+Claude login" in the interface. Only in a session without any provider does the login go on answering, as nobody else can be meant.
 
 A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
-the log says; a batch and any other prompt is a 400 but in that one case, and so is every other request that came with a
-body and every other write; a map that cannot be read makes all of them a 503 saying why. In that
-one case `/v1/models`, a lookup and a body C cannot read go upstream too, as without the proxy. `/v1/messages/`, a
+the log says; a batch and any other prompt is a 400, and so is every other request that came with a body and every other
+write, unless every model it names goes to the login; a map that cannot be read makes all of them a 503 saying why. While
+nothing is chosen `/v1/models`, a lookup and a body C cannot read go upstream too, as without the proxy, but for a body
+that names no model of the login's. `/v1/messages/`, a
 doubled slash and an escaped path are the same request as `/v1/messages`.
 
 Claude Code repeats a 503 for over a minute without showing it, so each carries `x-should-retry: false` but "has not
@@ -107,7 +127,10 @@ goes to Anthropic for it. Before each request, and again after each target that 
 and one switched on again serves the next request. Settings that cannot be read, as while an editor writes them, leave every
 provider as it was, and the log says so once. A provider is switched off with the plugin that provides it, which
 the plugin host says, whatever name it answers; the map and every message know it by that name. Of two plugins that answer
-one name each is asked for what it alone offers, also while one of them is off, and neither for a model both offer. One enabled
+one name each is asked for what it alone offers, also while one of them is off or has not answered, and neither for a model both
+offer. **A chosen model that is gone or mistyped, one picked with `/model` too, is replaced by nothing but the next one the user put
+behind it**, else the
+prompt is a 503 that names it, whatever else its provider offers. One enabled
 since takes no conversation away from Anthropic in the
 middle of it, and joins the next session. The reason a provider is missing can hold paths and a plugin's own words, so it goes
 to Claude Code's screen and the log alone, never upstream.
@@ -144,14 +167,16 @@ A model that was added a moment ago is not listed yet, so the first prompt after
 
 **A prompt that runs follows the map too.** Both are read again after each target that failed, which may take minutes: one the
 user took out by then gets nothing, their own login above all, and one they put in may be asked. No target is asked twice
-for one prompt, as a vendor may have done the work of a call that ended in a 504.
+for one prompt, as a vendor may have done the work of a call that ended in a 504. A limit that ends within five seconds is the
+exception: it is waited out once and the same account asked again, since any other has the whole conversation to read anew. The
+map counts again after the wait, and up to half a second is added by chance, so that many who wait do not ask at once.
 
 **A provider that cannot serve leaves the prompt to the next target** as one that is limited does: at a 401, 402, 403, 410, 502,
 503, 504 or 529, which a paused endpoint and a refused key are too. A 400 or 500 stays Claude Code's. A refused key is told in the
-answer of the next target, once in every window until it is taken, by the rules for the line of a refused login below. With no
+answer of the next target or account, naming its account, once in every window until it is taken, by the rules for the line of a refused login below. With no
 target left it is a 503 that says so: at a provider's 401 Claude Code would renew the user's own login and stop at `/login`.
-After a 410, which says that a model went, the providers are asked anew for theirs; with no target left the prompt then goes to
-what the map gives over the new list.
+After a 410, which says that a model went, the providers are asked anew for theirs; a model that is then not listed any more is a 503
+that names it, and no other model of its provider answers in its place.
 
 ## The user's own login
 
