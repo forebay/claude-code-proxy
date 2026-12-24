@@ -253,6 +253,13 @@ function switched(home: Home, id: string, enabled: boolean): void {
   writeFileSync(settingsOf(home), JSON.stringify(settings));
 }
 
+/** Notes that the user chose models, or takes the note away, as the interface does when a choice is stored or the last one goes. */
+function noteChoice(home: Home, stands: boolean): void {
+  const settings = JSON.parse(readFileSync(settingsOf(home), "utf8"));
+  settings.plugins["claude-code-proxy"] = { ...settings.plugins["claude-code-proxy"], modelsChosen: stands ? true : undefined };
+  writeFileSync(settingsOf(home), JSON.stringify(settings));
+}
+
 function disable(home: Home, id: string): void {
   switched(home, id, false);
 }
@@ -1313,6 +1320,51 @@ describe("a session in which the user has chosen no model", () => {
     expect(served(await ask(port))).toBe("the upstream");
   }, RUN_BOUND);
 
+  /** Claude Code sends a prompt again by itself after such an answer, but when a header forbids it. */
+  const isRepeated = ({ status, headers }: Answer): boolean => headers["x-should-retry"] !== "false" && (status === 429 || status >= 500);
+
+  it.each(["503", "529", "429", "rate-limited"])("has Claude Code send no prompt again that a provider answered %s after the last choice was taken out", async (failure) => {
+    const { port, run } = await beside(OPUS_NAMED, chained({ opus: [{ provider: "alpha", model: "claude-opus-local" }] }), `late-${failure}`);
+    const probe = run.host.service<CallProbe & { turn(mode: string): void }>("alpha", "alpha:probe")!;
+    const asked = { path: "/v1/messages", headers: LOGIN, body: OWN_BODY };
+    const running = sent(port, asked);
+    while (probe.handledTokens.length === 0) await waited(5);
+    storeByHand(run.home, {});
+    probe.turn("plain");
+    const answer = await running;
+    expect(answer.status, answer.body).toBe(failure === "rate-limited" ? 429 : Number(failure));
+    if (isRepeated(answer)) await sent(port, asked);
+    expect(upstream.received).toEqual([]);
+  }, RUN_BOUND);
+
+  it("sends a body that cannot be read to the login only when it names a model of the login's", async () => {
+    const { port } = await beside(PROVIDERS["with models"]!);
+    const unreadable = (model: string): string => JSON.stringify({ model, max_tokens: 16, messages: [{ role: "user", content: "a\u0000b" }] });
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: unreadable("a-model-of-alpha") })).status).toBe(400);
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: '{"messages": [' })).status).toBe(400);
+    expect(upstream.received).toEqual([]);
+    expect(served(await sent(port, { path: "/v1/messages", headers: LOGIN, body: unreadable(OPUS) }))).toBe("the upstream");
+  }, RUN_BOUND);
+
+  it("sends nothing in the next session either once the models that were chosen are gone, until the user decides", async () => {
+    const MISSING = "nothing was sent: the models you chose are missing from your settings, so choose them again or start with your own login. The interface, which claude-code-loader opens";
+    const CHOSEN = { opus: [{ provider: "alpha", model: "claude-opus-local" }] };
+    const { port, run } = await beside(OPUS_NAMED, chained(CHOSEN));
+    const file = run.home.installs.find(({ id }) => id === "claude-code-proxy")!.settings_file;
+    const whole = JSON.parse(readFileSync(file, "utf8"));
+    noteChoice(run.home, true);
+    const emptied = (): void => writeFileSync(file, JSON.stringify({ ...whole, routing: {} }));
+    emptied();
+    await replaced(run);
+    for (const path of ["/v1/messages", "/v1/messages/count_tokens"]) expectRefused(await sent(port, { path, headers: LOGIN, body: OWN_BODY }), MISSING);
+    expect(upstream.received).toEqual([]);
+    writeFileSync(file, JSON.stringify({ ...whole, routing: { modelMap: CHOSEN } }));
+    expect(served(await ask(port))).toBe("served by alpha");
+    noteChoice(run.home, false);
+    emptied();
+    expect(served(await ask(port))).toBe("the upstream");
+  }, RUN_BOUND);
+
   it("takes settings it cannot read for no missing choice, from the first prompt on, and goes on once they are repaired", async () => {
     const port = await freePort();
     const cut = '{"routing": {"modelMap": {"opus": [{"prov';
@@ -1324,8 +1376,8 @@ describe("a session in which the user has chosen no model", () => {
       if (damaged === undefined) rmSync(settingsOfProxy(run.home));
       else writeFileSync(settingsOfProxy(run.home), damaged);
       const refused = await ask(port);
-      expectRefused(refused, "no request is routed, since");
-      expectRefused(await ask(port), "no request is routed, since");
+      expectRefused(refused, "nothing was sent: ");
+      expectRefused(await ask(port), "nothing was sent: ");
       writeFileSync(settingsOfProxy(run.home), whole);
       expect(served(await ask(port)), damaged).toBe("the upstream");
     }
@@ -1387,7 +1439,7 @@ describe("the model map the user changes while windows are open", () => {
     storeByHand(run.home, { sonnet: [ALPHA] });
     expect(served(await ask(port))).toBe("served by alpha");
     await run.host.stop();
-    expect(loggedIn(run.home).match(/so the models stay chosen as they were/g)).toHaveLength(2);
+    expect(loggedIn(run.home).match(/until then the models stay chosen as they were/g)).toHaveLength(2);
     expect(loggedIn(run.home).match(/the changed model map could not be derived/g)).toHaveLength(1);
   }, RUN_BOUND);
 

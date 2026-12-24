@@ -74,9 +74,10 @@ capability by id through its context, and reads its settings and writes its log 
 ## What reaches the upstream
 
 **While the user has chosen no model, their own Claude login answers**, whichever providers are installed and whether or not
-they have models, and no provider gets a prompt. Every window, one that was open before too, follows with its next prompt once
-a model is chosen, and back once the last one is taken out; a prompt that is on its way to a provider then never goes on to
-the login. What is refused meanwhile, each saying that no model is chosen and how to choose one: a window that was opened
+they have models, and no provider gets a prompt. A window that is open follows with its next prompt once a model is chosen,
+and back once the last one is taken out, unless it was opened while models were chosen: it then asks by the tiers' names,
+which are none of the login's models, and is told to open a new window. A prompt that is on its way to a provider when the
+last choice goes never goes on to the login, and Claude Code is told not to repeat it. What is refused meanwhile, each saying that no model is chosen and how to choose one: a window that was opened
 without the login, and one that asks for a provider's model by its name.
 
 **Once anything is chosen**, a request that carries a prompt reaches the upstream only for a model the user set to their own
@@ -97,12 +98,15 @@ what runtime's `session` tells of every enabled `forebay.provider`.
 
 **A choice that cannot be read is no missing one.** Settings that are damaged, or gone after they were there, leave the models
 as they were chosen last. When none was, every prompt is a 503 saying what to repair, since the user may just have chosen a
-provider; only in a session without any provider does the login go on answering, as nobody else can be meant.
+provider, and so it is in a session that starts after the chosen models went missing, which the note
+`plugins.claude-code-proxy.modelsChosen` in the loader's settings tells: the user chooses them again, or picks "Start with your
+Claude login" in the interface. Only in a session without any provider does the login go on answering, as nobody else can be meant.
 
 A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
 the log says; a batch and any other prompt is a 400, and so is every other request that came with a body and every other
 write, unless every model it names goes to the login; a map that cannot be read makes all of them a 503 saying why. While
-nothing is chosen `/v1/models`, a lookup and a body C cannot read go upstream too, as without the proxy. `/v1/messages/`, a
+nothing is chosen `/v1/models`, a lookup and a body C cannot read go upstream too, as without the proxy, but for a body
+that names no model of the login's. `/v1/messages/`, a
 doubled slash and an escaped path are the same request as `/v1/messages`.
 
 Claude Code repeats a 503 for over a minute without showing it, so each carries `x-should-retry: false` but "has not

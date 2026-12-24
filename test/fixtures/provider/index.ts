@@ -145,6 +145,13 @@ async function cancelledWhile(waiting: Map<bigint, () => void>, token: bigint): 
   return cancelled;
 }
 
+/** What a mode such as late-503 answers with, once the test has turned the provider to another. */
+async function lateMode(now: () => string): Promise<string> {
+  const late = now();
+  while (now() === late) await waited(5);
+  return late.slice("late-".length);
+}
+
 async function hungUntilCancelled(waiting: Map<bigint, () => void>, token: bigint, name: string): Promise<object> {
   const cancelled = await cancelledWhile(waiting, token);
   return { kind: THROWN, message: cancelled ? `${name} was cancelled` : `${name} was never cancelled` };
@@ -213,6 +220,7 @@ export default {
           const served = asked.mode === "briefly-limited" ? brieflyLimited(probe.handledTokens.length, `${name} on ${asked.id}`, request, token) : handled(asked.mode, `${name} on ${asked.id}`, request, token);
           return { ...served, account: asked.id };
         }
+        if (mode.startsWith("late-")) return handled(await lateMode(() => mode), name, request, token);
         if (mode === "hang-handle") return hungUntilCancelled(waiting, token, name);
         if (mode === "limited-once") return handled(probe.handledTokens.length === 1 ? "rate-limited" : "stream", name, request, token);
         return handled(mode, name, request, token);
