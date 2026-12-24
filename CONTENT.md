@@ -100,7 +100,7 @@ what runtime's `session` tells of every enabled `forebay.provider`.
 **A choice that cannot be read is no missing one.** Settings that are damaged, or gone after they were there, leave the models
 as they were chosen last. When none was, every prompt is a 503 saying what to repair, since the user may just have chosen a
 provider, and so it is in a session that starts after the chosen models went missing, which the note
-`plugins.claude-code-proxy.modelsChosen` in the settings beside the map's tells: the user chooses them again, or picks "Start with your
+runtime keeps of the remembered setting `routing.modelMap` tells: the user chooses them again, or picks "Start with your
 Claude login" in the interface. Only in a session without any provider does the login go on answering, as nobody else can be meant.
 
 A count of tokens is answered as its message would be, but for a model that is served with an estimate made here, which
