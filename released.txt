@@ -1,0 +1,8 @@
+# What the last release holds of this repo: each program with its number, the commit it was built from, and where the
+# number stands. CI refuses a program that changed since and kept its number. The release writes the numbers and commits.
+program claude-code-proxy 4.0.0 e8cd5293da67a746e14273a32288fa3eaa04cde9 plugin.json "version":
+
+# No program is built from these.
+without * .github
+without * CONTENT.md
+without * test
