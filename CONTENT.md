@@ -5,7 +5,7 @@ with the reason or goes on with the next provider the user chose.
 
 - **spisor** installs and runs plugins for AI tools; its program `spisor-host` is in
   [spisor/library](https://github.com/spisor/library).
-- **forebay** is the AI proxy built on it: a loader for each tool, a proxy for each tool, and the providers as plugins.
+- **forebay** is the AI proxy built on it: a loader for each tool, a proxy for each tool, and connectors, which reach the providers.
   [claude-code-loader](https://github.com/forebay/claude-code-loader) starts Claude Code with this proxy in front, and
   [forebay-library](https://github.com/forebay/forebay-library) makes the decisions.
 
@@ -35,7 +35,7 @@ It is a weivel plugin that listens on `127.0.0.1` and asks forebay-library's C f
 every decision: whether a request is admitted, what it is, how its body reads, which provider serves it, what to do
 when one fails and how each reply is written. The plugin holds only the I/O and the order of the calls.
 
-It reaches C only through its host: it consumes the `routing` and `anthropic` services and the `forebay.provider`
+It reaches C only through its host: it consumes the `forebay.flow.0` and `anthropic` services and the `forebay.connector`
 capability by id through its context, and reads its settings and writes its log through `weivel.config` and
 `weivel.log`. It never loads a library itself.
 
@@ -84,7 +84,7 @@ Code keeps the pick for new windows.
 
 **Once anything is chosen**, a request that carries a prompt reaches the upstream only for a model the user set to their own
 login, below. The decision is `routing.step`'s, over the slots `catalog_read` answers and, before anything is refused, over
-what runtime's `session` tells of every enabled `forebay.provider`.
+what runtime's `spisor.session` tells of every enabled `forebay.connector`.
 
 | the provider that would serve the model | the model, or any other, chosen |
 | --- | --- |
@@ -119,7 +119,7 @@ is late joins only while nobody is connected to the proxy.
 A session keeps the providers it began with until its last window closes. **One switched off meanwhile gets no
 prompt from that moment**, from any window. A model only it serves is a 503 that names it, so no prompt and no earlier turn
 goes to Anthropic for it. Before each request, and again after each target that failed, the proxy asks runtime's
-`session` which are off, which reads the loader's settings files and nothing else. An answer that is running ends as it is,
+`spisor.session` which are off, which reads the loader's settings files and nothing else. An answer that is running ends as it is,
 and one switched on again serves the next request. Settings that cannot be read, as while an editor writes them, leave every
 provider as it was, and the log says so once. A provider is switched off with the plugin that provides it, which
 the plugin host says, whatever name it answers; the map and every message know it by that name. Of two plugins that answer
@@ -139,12 +139,12 @@ before`); a slot in the model map keeps it at one.
 
 **Only the windows of its session.** The proxy holds the user's keys and sends requests on their login, and any program of the
 computer can reach a port. So the address a launch hands Claude Code begins with a secret of the session, `/<secret>/v1/...`,
-which the manifest asks for with `frontDoor.entry`. The proxy asks runtime's `session` for it at its start, and does not open
-without it, and again before each request. `routing`'s `arrival` compares it before anything else is looked at and answers
+which the manifest asks for with `frontDoor.entry`. The proxy asks runtime's `spisor.session` for it at its start, and does not open
+without it, and again before each request. `forebay.flow.0`'s `arrival` compares it before anything else is looked at and answers
 the path without it, so nothing after that can log it, answer it or send it on. A request without it is a 403; `/health` alone
 stays open, and says nothing. The log says the first one that is refused and at the end how many there were, never
 what they asked for, and each window is told once, before the next answer of a provider. A window left over from a session
-that ended is no such program: `session` tells the last eight secrets too, and one of them gets a 503 that says to close it
+that ended is no such program: `spisor.session` tells the last eight secrets too, and one of them gets a 503 that says to close it
 and start again. A 403 would have Claude Code take the user's own login for refused.
 
 What this does not keep out: a program with the user's own rights, which can read the secret and the keys as well, and one
@@ -154,7 +154,7 @@ file and, with its model discovery on, to its cache.
 ## What changes while windows are open
 
 **A model the user chooses answers from the next prompt on**, in every open window; an answer that is running ends as it is.
-Before each request the proxy asks runtime's `session` for `routing.modelMap` as it stands and hands it to the catalog. A file
+Before each request the proxy asks runtime's `spisor.session` for `routing.modelMap` as it stands and hands it to the catalog. A file
 that is cut short or gone, or that holds no map, leaves the models as they were, and the log says so once. The rest of the
 settings are read at the start. A window asks by a tier's name (`opus`), so it follows; its own login newly chosen for a tier
 is the exception, since that login answers only Claude Code's own names, and a window opened without it sends none. The next

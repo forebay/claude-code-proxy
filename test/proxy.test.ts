@@ -141,6 +141,7 @@ interface CallProbe {
   readonly handledAccounts: readonly (string | null)[];
   readonly listedFor: readonly string[];
   readonly handledModels: readonly string[];
+  readonly handledHeaders: readonly (readonly string[])[];
 }
 
 interface Change {
@@ -177,13 +178,13 @@ async function changedDuringARound(zeta: Record<string, unknown>, zulu: Record<s
 
 function providerInstall(id: string, mode: string, settings: Record<string, unknown> = {}): Install {
   const manifest = {
-    api: 1,
+    contracts: { [`weivel.${LANGUAGE}`]: 1, "forebay.connector": 1, "weivel.config": 1, [`${id}:probe`]: 1 },
     importName: id,
     id,
     version: "1.0.0",
     language: LANGUAGE,
     entry: "index.js",
-    capabilities: { provides: ["forebay.provider"] },
+    capabilities: { provides: ["forebay.connector"] },
     services: { consumes: ["weivel.config"], provides: [`${id}:probe`] },
     config: { defaults: {} },
   };
@@ -193,7 +194,7 @@ function providerInstall(id: string, mode: string, settings: Record<string, unkn
 /** A provider of a layer in another language, which this run of the typescript layer alone never reaches. */
 function farProviderInstall(): Install {
   const install = providerInstall("far", "plain");
-  return { ...install, manifest: { ...install.manifest, language: "c" } };
+  return { ...install, manifest: { ...install.manifest, language: "c", contracts: { ...(install.manifest.contracts as object), "weivel.c": 1 } } };
 }
 
 /** Writes what a window's launch notes of the session: where the c layer listens and what became of it. */
@@ -354,6 +355,27 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(answer.body).toContain("event: message_start");
     expect(answer.body).toContain("streamed by alpha");
     expect(answer.body).toContain("event: message_stop");
+  }, RUN_BOUND);
+
+  it("hands a connector the client's headers it asked for and no other, never one that carries a login", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "as-asked")]);
+    const headers = { "x-asked": "1", cookie: "a=b", "x-claude-code-session-id": "s", "user-agent": "claude-cli/2.1" };
+
+    const answer = await sent(port, { path: "/v1/messages", headers, body: MESSAGES });
+
+    expect(answer.status, answer.body).toBe(200);
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.handledHeaders).toEqual([["x-asked"]]);
+  }, RUN_BOUND);
+
+  it.each(["unknown-block", "unknown-answer"])("goes on to the next provider past an answer it does not know, %s, whose stream it lets go", async (mode) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chainOfBoth()), providerInstall("alpha", mode), providerInstall("beta", "stream")]);
+
+    const answer = await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
+
+    expect(answer.body).toContain("streamed by beta");
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")?.released).toBe(1);
   }, RUN_BOUND);
 
   it("falls from a rate-limited first provider to the second", async () => {

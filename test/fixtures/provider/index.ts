@@ -48,6 +48,8 @@ interface Probe {
   /** The models its accounts were asked for. */
   readonly listedFor: string[];
   readonly handledModels: string[];
+  /** The names of the client's headers each call was handed, in lower case. */
+  readonly handledHeaders: string[][];
 }
 
 /** One of the provider's accounts, from its setting `accounts`: `a=rate-limited,b=stream`, each answering in its own mode. */
@@ -130,6 +132,8 @@ function handled(mode: string, name: string, request: { model: string }, token: 
   if (mode === "refuses-the-region") return { kind: FAILURE, failure: { status: 403, headers: [], body: '{"error":{"message":"not in your region"}}' } };
   if (/^\d{3}$/.test(mode)) return { kind: FAILURE, failure: { status: Number(mode), headers: [], body: `{"failed":"${name}"}` } };
   if (mode === "stream") return stream(streamed(request.model, `streamed by ${name}`), undefined);
+  if (mode === "unknown-block") return stream([{ kind: 2, index: 0, block_kind: 99 }], undefined);
+  if (mode === "unknown-answer") return { ...stream([], undefined), kind: 99 };
   if (mode === "stream-fails-first") return stream([], `${name} broke before its first event`);
   if (mode === "hang") return stream(streamed(request.model, "first").slice(0, 3), undefined, { hangMilliseconds: 500 });
   if (mode === "hang-next") return stream(streamed(request.model, "first").slice(0, 3), undefined, { token, hangs: true });
@@ -201,7 +205,7 @@ export default {
     const limits = { ...(window === undefined ? {} : { has_context: 1, context: Number(window) }), ...(output === undefined ? {} : { has_output: 1, output: Number(output) }) };
     const accounts = accountsIn(await optionalText(config, "accounts"));
     let offered: readonly string[] | undefined;
-    const probe: Probe = { end: () => end(implementation), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [], handledAccounts: [], listedFor: [], handledModels: [] };
+    const probe: Probe = { end: () => end(implementation), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [], handledAccounts: [], listedFor: [], handledModels: [], handledHeaders: [] };
     const waiting = new Map<bigint, () => void>();
     let asks = 0;
     context.services.register(context.service(`${await text(config, "plugin")}:probe`), probe);
@@ -217,10 +221,11 @@ export default {
         const id = first ? firstAskModel : model;
         const ids = offered ?? [id];
         const models = asks < emptyUntilAsk ? [] : ids.map((one) => ({ id: one, name: one, ...limits }));
-        return { provider: { provider: name, models, has_ranking: 0, default_model: model } };
+        return { provider: name, models, has_ranking: 0, default_model: model, asked_headers: ["X-Asked", "cookie", "authorization"] };
       },
-      async handle(input: { argument: { request: { model: string; has_max_tokens?: number; max_tokens?: bigint | number }; token: bigint; account?: string | null } }) {
-        const { request, token, account } = input.argument;
+      async handle(input: { argument: { request: { model: string; has_max_tokens?: number; max_tokens?: bigint | number }; headers: readonly { name: string }[]; token: bigint; account?: string | null } }) {
+        const { request, token, account, headers } = input.argument;
+        probe.handledHeaders.push(headers.map((header) => header.name.toLowerCase()));
         probe.handledAccounts.push(account ?? null);
         probe.handledTokens.push(token);
         probe.handledModels.push(request.model);
@@ -254,11 +259,14 @@ export default {
         probe.cancelledTokens.push(token);
         waiting.get(token)?.();
       },
+      cancel_next(input: { argument: { token: bigint } }) {
+        return this.cancel(input);
+      },
       release_stream(input: { stream: Stream }) {
         probe.released += 1;
         if (input.stream.reading) probe.releasedWhileReading += 1;
       },
     };
-    context.provide(context.capability("forebay.provider"), implementation);
+    context.provide(context.capability("forebay.connector"), implementation);
   },
 };
