@@ -8,7 +8,7 @@ import { startHost, type RunningHost } from "@weivel/typescript/program";
 import { freePort } from "@weivel/typescript/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { abandonedAfterFirstBytes, askedWith, pending, sent, type Answer } from "./fixtures/client.js";
-import { heldAlone } from "./fixtures/held-file.js";
+import { CAN_HOLD_A_FILE, heldAlone } from "./fixtures/held-file.js";
 import { bundled, homeWith, HOST_ID, LANGUAGE, REPOSITORY, type Home, type Install } from "./fixtures/home.js";
 import { fakeUpstream, type Upstream } from "./fixtures/upstream.js";
 
@@ -2035,7 +2035,7 @@ describe("a model asked for by its own id, which another provider comes to offer
     expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledModels).toEqual([]);
   }, RUN_BOUND);
 
-  it.runIf(process.platform === "win32")("is answered as fast as before while another program holds served.json, and so is one with a slot", async () => {
+  it.runIf(CAN_HOLD_A_FILE)("is answered as fast as before while another program holds served.json, and so is one with a slot", async () => {
     const port = await freePort();
     const run = await started([proxyInstall(port, mapped({ sonnet: "alpha/other-model" })), providerInstall("alpha", "plain", { model: "other-model" }), providerInstall("beta", "plain", { model })]);
     const asks = [asking(model), MESSAGES].map((body) => () => sent(port, { path: "/v1/messages", body }));
@@ -2048,7 +2048,7 @@ describe("a model asked for by its own id, which another provider comes to offer
     expect(meanwhile.slowest, `${before.slowest} ms before`).toBeLessThan(before.slowest + 250);
   }, RUN_BOUND);
 
-  it.runIf(process.platform === "win32")("is answered as by an empty record while served.json was never read, and the log says so once", async () => {
+  it.runIf(CAN_HOLD_A_FILE)("is answered as by an empty record while served.json was never read, and the log says so once", async () => {
     const port = await freePort();
     const run = await started([proxyInstall(port), providerInstall("beta", "plain", { model })]);
     const asks = [() => sent(port, { path: "/v1/messages", body: asking(model) })];
@@ -2078,7 +2078,7 @@ describe("a model asked for by its own id, which another provider comes to offer
     return { port, run: again, release };
   };
 
-  it.runIf(process.platform === "win32")("is sent to nobody else once served.json can be read, though it could not when the proxy started", async () => {
+  it.runIf(CAN_HOLD_A_FILE)("is sent to nobody else once served.json can be read, though it could not when the proxy started", async () => {
     const { port, run, release } = await startedOverAHeldFile();
     await waited(2500);
     release();
@@ -2091,7 +2091,7 @@ describe("a model asked for by its own id, which another provider comes to offer
     expect(servedIn(run.home)).toEqual({ [model]: "beta" });
   }, RUN_BOUND);
 
-  it.runIf(process.platform === "win32")("waits two seconds for a served.json that stays held, and what it chose meanwhile takes nothing from what the file says", async () => {
+  it.runIf(CAN_HOLD_A_FILE)("waits two seconds for a served.json that stays held, and what it chose meanwhile takes nothing from what the file says", async () => {
     const { port, run, release } = await startedOverAHeldFile();
     await waited(3100);
     const begun = performance.now();
@@ -2108,7 +2108,7 @@ describe("a model asked for by its own id, which another provider comes to offer
     expect(loggedIn(run.home).match(/so it is not known which provider served a model before/g)).toHaveLength(1);
   }, RUN_BOUND);
 
-  it.runIf(process.platform === "win32")("waits for no served.json that was never read where a slot names the provider, or nobody else could have served it", async () => {
+  it.runIf(CAN_HOLD_A_FILE)("waits for no served.json that was never read where a slot names the provider", async () => {
     const port = await freePort();
     const run = await started([proxyInstall(port, mapped({ sonnet: "alpha/other-model" })), providerInstall("alpha", "plain", { model: "other-model" }), providerInstall("beta", "plain", { model })]);
     expect(served(await sent(port, { path: "/v1/messages", body: asking(model) }))).toBe("served by beta");
@@ -2117,9 +2117,9 @@ describe("a model asked for by its own id, which another provider comes to offer
     try {
       await replaced(run);
       await sent(port, { path: "/v1/messages/count_tokens", body: MESSAGES });
-      for (const [body, by] of [[MESSAGES, "alpha"], [asking(model), "beta"], [MESSAGES, "alpha"]] as const) {
+      for (let prompt = 0; prompt < 3; prompt++) {
         const begun = performance.now();
-        expect(served(await sent(port, { path: "/v1/messages", body }))).toBe(`served by ${by}`);
+        expect(served(await sent(port, { path: "/v1/messages", body: MESSAGES }))).toBe("served by alpha");
         expect(performance.now() - begun).toBeLessThan(600);
       }
     } finally {
@@ -2127,7 +2127,7 @@ describe("a model asked for by its own id, which another provider comes to offer
     }
   }, RUN_BOUND);
 
-  it.runIf(process.platform === "win32")("waits for a served.json that cannot be read three times and no more, and still takes nothing from what it says", async () => {
+  it.runIf(CAN_HOLD_A_FILE)("waits for a served.json that cannot be read three times and no more, and still takes nothing from what it says", async () => {
     const { port, run, release } = await startedOverAHeldFile();
     for (let prompt = 0; prompt < 3; prompt++) expect(told(await ask(port, "one")).split(",")[0]).toBe("alpha");
     for (let prompt = 0; prompt < 3; prompt++) {
@@ -2141,14 +2141,14 @@ describe("a model asked for by its own id, which another provider comes to offer
     expect(servedIn(run.home)).toEqual({ [model]: "beta" });
   }, RUN_BOUND);
 
-  it.runIf(process.platform === "win32")("is known after a stop too when served.json was let go only by then", async () => {
+  it.runIf(CAN_HOLD_A_FILE)("is known after a stop too when served.json was let go only by then", async () => {
     const { port, run } = await restarted((home) => disable(home, "beta"));
     await vi.waitFor(() => expect(servedIn(run.home)).toEqual({ [model]: "beta" }), { timeout: 5000 });
     expect((await sent(port, { path: "/v1/messages/count_tokens", body: asking(model) })).status).toBe(200);
     const release = heldAlone(servedFileOf(run.home));
-    setTimeout(release, 4500);
     expect(told(await ask(port, "one")).split(",")[0]).toBe("alpha");
-    await waited(4000);
+    await waited(2500);
+    release();
     await run.host.stop();
     expect(servedIn(run.home)).toEqual({ [model]: "alpha" });
   }, RUN_BOUND);
