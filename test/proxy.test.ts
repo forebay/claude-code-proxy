@@ -723,6 +723,35 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(upstream.received[0]?.body).toBe(talk([said]));
   }, RUN_BOUND);
 
+  it("with no provider installed, sends upstream the thinking nobody marked, and none that a provider left", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, NOTHING_CHOSEN)]);
+    const own = { type: "thinking", thinking: "unsigned" };
+    const empty = { type: "thinking", thinking: "unsigned", signature: "" };
+    const ours = { type: "thinking", thinking: "a provider's", signature: "forebay:" };
+    const said = { type: "text", text: "hello" };
+    const talk = (content: unknown[]): string => JSON.stringify({ ...JSON.parse(MESSAGES), messages: [{ role: "user", content: "hi" }, { role: "assistant", content }, { role: "user", content: "go on" }] });
+
+    expect((await sent(port, { path: "/v1/messages", body: talk([own, ours, empty, said]) })).status).toBe(200);
+
+    expect(upstream.received[0]?.body).toBe(talk([own, empty, said]));
+  }, RUN_BOUND);
+
+  it("hands an answer's unsigned thinking on marked, and gives it back to the provider without the mark", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "thinks", { model: MODEL })]);
+    const probe = run.host.service<CallProbe & { lastMessages: string; turn(mode: string): void }>("alpha", "alpha:probe")!;
+
+    const { content } = JSON.parse((await sent(port, { path: "/v1/messages", body: MESSAGES })).body) as { content: unknown[] };
+    expect(content).toEqual([{ type: "thinking", thinking: "let me see", signature: "forebay:" }, { type: "text", text: "served by alpha" }]);
+    probe.turn("thinks-in-a-stream");
+    const next = JSON.stringify({ ...JSON.parse(MESSAGES), messages: [{ role: "user", content: "hi" }, { role: "assistant", content }, { role: "user", content: "go on" }] });
+    expect((await sent(port, { path: "/v1/messages", body: next })).body).toContain('"delta":{"type":"signature_delta","signature":"forebay:"}');
+
+    expect(JSON.parse(probe.lastMessages)[1].content[0]).toMatchObject({ kind: 5, text: "let me see", signature: "" });
+    expect(probe.lastMessages).not.toContain("forebay:");
+  }, RUN_BOUND);
+
   it("with no provider installed, sends a messages request upstream without a placeholder x-api-key", async () => {
     const port = await freePort();
     await started([proxyInstall(port, NOTHING_CHOSEN)]);
