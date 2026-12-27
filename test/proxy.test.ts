@@ -2048,7 +2048,7 @@ describe("a model asked for by its own id, which another provider comes to offer
     expect(meanwhile.slowest, `${before.slowest} ms before`).toBeLessThan(before.slowest + 250);
   }, RUN_BOUND);
 
-  it.runIf(process.platform === "win32")("waits for a held served.json once after a start, is then answered as by an empty record, and the log says so once", async () => {
+  it.runIf(process.platform === "win32")("is answered as by an empty record while served.json was never read, and the log says so once", async () => {
     const port = await freePort();
     const run = await started([proxyInstall(port), providerInstall("beta", "plain", { model })]);
     const asks = [() => sent(port, { path: "/v1/messages", body: asking(model) })];
@@ -2056,10 +2056,10 @@ describe("a model asked for by its own id, which another provider comes to offer
     await vi.waitFor(() => expect(servedIn(run.home)).toEqual({ [model]: "beta" }), { timeout: 5000 });
     const release = heldAlone(servedFileOf(run.home));
     await replaced(run);
-    const answers = await inWaves(asks, 20, 2, 100).finally(release);
+    const answers = await inWaves(asks, 20, 2, 100).then(async (all) => (await waited(1500), all)).finally(release);
     await running.at(-1)!.host.stop();
     expect([...answers.statuses]).toEqual([200]);
-    expect(answers.slowest).toBeLessThan(2500);
+    expect(answers.slowest).toBeLessThan(1000);
     expect(loggedIn(run.home).match(/so it is not known which provider served a model before/g)).toHaveLength(1);
     expect(servedIn(run.home)).toEqual({ [model]: "beta" });
   }, RUN_BOUND);
@@ -2106,6 +2106,39 @@ describe("a model asked for by its own id, which another provider comes to offer
     expect(servedIn(run.home)).toEqual({ [model]: "beta" });
     await run.host.stop();
     expect(loggedIn(run.home).match(/so it is not known which provider served a model before/g)).toHaveLength(1);
+  }, RUN_BOUND);
+
+  it.runIf(process.platform === "win32")("waits for no served.json that was never read where a slot names the provider, or nobody else could have served it", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, mapped({ sonnet: "alpha/other-model" })), providerInstall("alpha", "plain", { model: "other-model" }), providerInstall("beta", "plain", { model })]);
+    expect(served(await sent(port, { path: "/v1/messages", body: asking(model) }))).toBe("served by beta");
+    await vi.waitFor(() => expect(servedIn(run.home)).toEqual({ [model]: "beta" }), { timeout: 5000 });
+    const release = heldAlone(servedFileOf(run.home));
+    try {
+      await replaced(run);
+      await sent(port, { path: "/v1/messages/count_tokens", body: MESSAGES });
+      for (const [body, by] of [[MESSAGES, "alpha"], [asking(model), "beta"], [MESSAGES, "alpha"]] as const) {
+        const begun = performance.now();
+        expect(served(await sent(port, { path: "/v1/messages", body }))).toBe(`served by ${by}`);
+        expect(performance.now() - begun).toBeLessThan(600);
+      }
+    } finally {
+      release();
+    }
+  }, RUN_BOUND);
+
+  it.runIf(process.platform === "win32")("waits for a served.json that cannot be read three times and no more, and still takes nothing from what it says", async () => {
+    const { port, run, release } = await startedOverAHeldFile();
+    for (let prompt = 0; prompt < 3; prompt++) expect(told(await ask(port, "one")).split(",")[0]).toBe("alpha");
+    for (let prompt = 0; prompt < 3; prompt++) {
+      const begun = performance.now();
+      expect(told(await ask(port, "one")).split(",")[0]).toBe("alpha");
+      expect(performance.now() - begun).toBeLessThan(600);
+    }
+    release();
+    await waited(2500);
+    expect((await ask(port, "one")).status).toBe(503);
+    expect(servedIn(run.home)).toEqual({ [model]: "beta" });
   }, RUN_BOUND);
 
   it.runIf(process.platform === "win32")("is known after a stop too when served.json was let go only by then", async () => {
