@@ -1,7 +1,7 @@
 {
   "importName": "claude-code-proxy",
   "id": "claude-code-proxy",
-  "version": "4.0.1",
+  "version": "5.0.0",
   "language": "typescript",
   "contracts": {
     "weivel.typescript": 1,
