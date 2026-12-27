@@ -32,6 +32,8 @@ interface Stream {
 /** What the test reads of the provider through the service it registers, and `end`, after which the proxy finds it gone. */
 interface Probe {
   end(): void;
+  /** Has a provider whose setting `modelsHeld` is on answer the asks for its models it held back until then, and any later at once. */
+  answer(): void;
   /** Has the provider answer in another mode from now on. */
   turn(mode: string): void;
   /** Has it offer these models alone from now on, any other gone. */
@@ -205,7 +207,9 @@ export default {
     const limits = { ...(window === undefined ? {} : { has_context: 1, context: Number(window) }), ...(output === undefined ? {} : { has_output: 1, output: Number(output) }) };
     const accounts = accountsIn(await optionalText(config, "accounts"));
     let offered: readonly string[] | undefined;
-    const probe: Probe = { end: () => end(implementation), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [], handledAccounts: [], listedFor: [], handledModels: [], handledHeaders: [] };
+    let answer = (): void => undefined;
+    const held = (await optionalText(config, "modelsHeld")) === "on" ? new Promise<void>((resolve) => (answer = resolve)) : undefined;
+    const probe: Probe = { end: () => end(implementation), answer: () => answer(), turn: (now) => (mode = now), offer: (models) => (offered = models), released: 0, releasedWhileReading: 0, asks: 0, cancelled: 0, handledTokens: [], cancelledTokens: [], handledMaxTokens: [], handledAccounts: [], listedFor: [], handledModels: [], handledHeaders: [] };
     const waiting = new Map<bigint, () => void>();
     let asks = 0;
     context.services.register(context.service(`${await text(config, "plugin")}:probe`), probe);
@@ -218,6 +222,7 @@ export default {
         if (mode === "models-refused") throw new Error(`${name}\u0000broke`);
         const delay = first && firstAskDelay > 0 ? firstAskDelay : modelsDelay;
         if (delay > 0) await waited(delay);
+        await held;
         const id = first ? firstAskModel : model;
         const ids = offered ?? [id];
         const models = asks < emptyUntilAsk ? [] : ids.map((one) => ({ id: one, name: one, ...limits }));

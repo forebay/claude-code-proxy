@@ -14,6 +14,7 @@ import { fakeUpstream, type Upstream } from "./fixtures/upstream.js";
 const MODEL = "claude-sonnet-4-5";
 const MESSAGES = JSON.stringify({ model: MODEL, max_tokens: 16, messages: [{ role: "user", content: "hi" }] });
 const STREAMED_MESSAGES = JSON.stringify({ model: MODEL, max_tokens: 16, stream: true, messages: [{ role: "user", content: "hi" }] });
+const ANSWER_BOUND = 30_000;
 const RUN_BOUND = 60_000;
 /** An id that is none of Claude Code's own names, so whoever asks by it picked it; nobody offers it. */
 const PICKED = "unknown-model";
@@ -872,20 +873,20 @@ describe("what the proxy sends upstream", () => {
   }, RUN_BOUND);
 
   it.each([
-    ["only another model", CHOSEN_ELSEWHERE, "the provider alpha has not answered yet"],
-    ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "the provider alpha has not answered yet"],
+    ["only another model", CHOSEN_ELSEWHERE, "the provider alpha has not answered"],
+    ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "the provider alpha has not answered"],
   ])("is no model of a provider that has not answered, which is served once it did, with %s mapped", async (_what, settings, why) => {
     const port = await freePort();
-    await started([proxyInstall(port, settings), providerInstall("alpha", "plain", { modelsDelay: "6000" })]);
+    const run = await started([proxyInstall(port, settings), providerInstall("alpha", "plain", { modelsHeld: "on" })]);
 
     const sonnet = await sent(port, { path: "/v1/messages", body: MESSAGES });
     const haiku = await sent(port, { path: "/v1/messages", body: asking("claude-haiku-4-5") });
-    await waited(6_500);
-    const answered = await sent(port, { path: "/v1/messages", body: MESSAGES });
-
     expectRefused(sonnet, why);
     expectRefused(haiku, why);
-    expect(answered.body).toContain("served by alpha");
+
+    run.host.service<{ answer(): void }>("alpha", "alpha:probe")!.answer();
+
+    await expect.poll(async () => (await sent(port, { path: "/v1/messages", body: MESSAGES })).body, { timeout: ANSWER_BOUND }).toContain("served by alpha");
     expect(upstream.received).toHaveLength(0);
   }, RUN_BOUND);
 
@@ -1850,6 +1851,16 @@ describe("a model that two providers offer", () => {
 
     expectRefused(answer, `pick alpha:${model} or beta:${model} with /model`);
     expect(["alpha", "beta"].flatMap((id) => run.host.service<CallProbe>(id, `${id}:probe`)!.handledModels)).toEqual([]);
+  }, RUN_BOUND);
+
+  it("is refused by its own id while one of them may still answer, naming the id Claude Code takes, and its tokens are counted", async () => {
+    const port = await freePort();
+    const model = "plain-large";
+    await started([proxyInstall(port), providerInstall("alpha", "plain", { model }), providerInstall("beta", "plain", { model, modelsHeld: "on" })]);
+
+    expectRefused(await sent(port, { path: "/v1/messages", body: asking(model) }), `pick alpha:${model} with /model, or try again shortly`);
+    expect((await sent(port, { path: "/v1/messages/count_tokens", body: asking(model) })).status).toBe(200);
+    expect(served(await sent(port, { path: "/v1/messages", body: asking(`alpha:${model}`) }))).toBe("served by alpha");
   }, RUN_BOUND);
 });
 

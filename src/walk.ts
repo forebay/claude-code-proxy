@@ -73,6 +73,7 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
     interface_command: settings.interfaceCommand,
     own_service: exchange.walker.ownService.argumentFor(exchange.request.model),
     pick_model: PICK_MODEL,
+    takes_model_id: 1,
     ...(before === undefined ? {} : { served_by: before }),
     ...(exchange.session === undefined ? {} : { session: exchange.session }),
     ...(walk === undefined ? {} : { walk }),
