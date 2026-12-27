@@ -132,6 +132,7 @@ export interface StepArgument {
   readonly session?: SessionPlan;
   readonly own_service: OwnServiceArgument;
   readonly pick_model: string;
+  readonly takes_model_id: number;
 }
 
 export interface StepAnswer {
