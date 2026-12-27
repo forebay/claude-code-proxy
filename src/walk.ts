@@ -5,6 +5,7 @@ import { messageOf, UNKNOWN_ANSWER } from "./error-message.js";
 import type { OwnService } from "./own-service.js";
 import { Relay, released } from "./relay.js";
 import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Connector, ConnectorHandleAnswer, Report, Routing, SessionPlan, StepAnswer, StepArgument } from "./services.js";
+import type { ServedRecord } from "./served-record.js";
 import type { ProxySettings } from "./settings.js";
 import type { Strangers } from "./strangers.js";
 import { dueOf, ToldFirst, type Told } from "./told-first.js";
@@ -17,8 +18,8 @@ export interface Walker {
   readonly enums: Enums;
   readonly settings: ProxySettings;
   readonly catalog: Catalog;
-  /** Where C keeps which provider last answered each model asked for, across the proxy's restarts. */
-  readonly servedFile: string;
+  /** Which provider last answered each model asked for, across the proxy's restarts. */
+  readonly servedRecord: ServedRecord;
   /** The providers the session was to run, as they stand at the call. */
   readonly sessionPlan: () => Promise<SessionPlan>;
   readonly strangers: Strangers;
@@ -61,7 +62,8 @@ interface Exchange {
 const PICK_MODEL = "/model";
 
 function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArgument {
-  const { settings, servedFile } = exchange.walker;
+  const { settings, servedRecord } = exchange.walker;
+  const { servers } = servedRecord;
   return {
     providers: exchange.snapshot.names,
     profile: settings.profile,
@@ -75,7 +77,7 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
     own_service: exchange.walker.ownService.argumentFor(exchange.request.model),
     pick_model: PICK_MODEL,
     takes_model_id: 1,
-    served_file: servedFile,
+    ...(servers === undefined ? {} : { servers }),
     ...(exchange.session === undefined ? {} : { session: exchange.session }),
     ...(walk === undefined ? {} : { walk }),
     ...(report === undefined ? {} : { report }),
@@ -387,6 +389,7 @@ async function nextStep(exchange: Exchange, previous: StepAnswer, report?: Repor
  */
 export async function walk(walker: Walker, request: Request, response: ServerResponse, signal: AbortSignal): Promise<void> {
   const { ownService } = walker;
+  await walker.servedRecord.read();
   const answererTold = new AnswererTold(ownService.answerers, request.model, async () => (ownService.isReadInWindow() ? { id: ownService.window } : undefined), walker.enums.routing.forebay_notice_kind);
   const exchange: Exchange = { walker, request, response, relay: new Relay(walker.anthropic, walker.enums, response, signal), signal, snapshot: await firstSnapshot(walker, request), refreshed: false, told: new Map(), answererTold };
   let answer = await stepped(exchange);
@@ -413,5 +416,6 @@ export async function walk(walker: Walker, request: Request, response: ServerRes
     answer.walk?.release();
     exchange.relay.release();
     walker.ownService.release();
+    walker.servedRecord.keep();
   }
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import { messageOf } from "./error-message.js";
+import { OneAtATime } from "./one-at-a-time.js";
 import type { OwnMemory } from "./own-memory.js";
 import type { Pair, Routing } from "./services.js";
 import { pairsOf } from "./wire.js";
@@ -38,8 +39,8 @@ function joined(earlier: Told, later: Told): Told {
 }
 
 /** What is to wait for its turn once `told` came beside what waited. */
-function newest(waiting: Told | undefined, told: Told): Told {
-  if (waiting === undefined || waiting.login < told.login) return told;
+function newest(waiting: Told, told: Told): Told {
+  if (waiting.login < told.login) return told;
   return waiting.login === told.login ? joined(waiting, told) : waiting;
 }
 
@@ -64,18 +65,15 @@ export class LimitsRecord {
   readonly #routing: Routing;
   readonly #place: LimitsPlace;
   readonly #memory: OwnMemory;
-  readonly #warn: (message: string) => void;
+  readonly #turns: OneAtATime<Told>;
   #latest: string | undefined;
   #logins = 0;
-  #warned: string | undefined;
-  #waiting: Told | undefined;
-  #running: Promise<void> | undefined;
 
   constructor(routing: Routing, place: LimitsPlace, memory: OwnMemory, warn: (message: string) => void) {
     this.#routing = routing;
     this.#place = place;
     this.#memory = memory;
-    this.#warn = warn;
+    this.#turns = new OneAtATime((told) => this.#problemKeeping(told), newest, warn);
   }
 
   /** The count of logins up to the one a request goes out on, 0 for a request without one. */
@@ -87,29 +85,15 @@ export class LimitsRecord {
     return this.#logins;
   }
 
-  /**
-   * Has what the answer tells kept, after the call that runs now and in place of what waited for it.
-   * @implNote Nobody waits for it, since it waits for the disk. One call at a time, since each takes one of the few workers that
-   * every request needs too, for as long as another program holds the file.
-   */
+  /** Has what the answer tells kept, after the call that runs now and in place of what waited for it. */
   keep(login: number, answered: IncomingMessage): void {
     if (login === 0) return;
-    this.#waiting = newest(this.#waiting, { login, headers: pairsOf(answered.headers), status: answered.statusCode!, now: Date.now() });
-    this.#running ??= this.#keptInTurn();
+    this.#turns.tell({ login, headers: pairsOf(answered.headers), status: answered.statusCode!, now: Date.now() });
   }
 
-  /** Waits until all that was told is kept, which nothing may be told after: a call that still runs keeps its library loaded. */
+  /** Settles once all that was told is kept, which nothing may be told after. */
   async ended(): Promise<void> {
-    await this.#running;
-  }
-
-  async #keptInTurn(): Promise<void> {
-    while (this.#waiting !== undefined) {
-      const told = this.#waiting;
-      this.#waiting = undefined;
-      this.#noted(await this.#problemKeeping(told));
-    }
-    this.#running = undefined;
+    await this.#turns.ended();
   }
 
   /** Has C keep it and answers what went wrong, null for nothing. */
@@ -122,11 +106,5 @@ export class LimitsRecord {
     } catch (error) {
       return problemOf(error);
     }
-  }
-
-  /** Tells the log what went wrong, once until something else does or it went well. */
-  #noted(wrong: string | null): void {
-    if (wrong !== null && wrong !== this.#warned) this.#warn(wrong);
-    this.#warned = wrong ?? undefined;
   }
 }

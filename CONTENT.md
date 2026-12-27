@@ -69,9 +69,11 @@ capability by id through its context, and reads its settings and writes its log 
   An answer refused on its way into C, or by it, counts as failed, so the provider is asked again after the usual pause.
   It reports a provider that joins or leaves at once, so one that comes and goes between two requests counts too.
 - `src/limits-record.ts`: hands `routing.keep_headers` the headers of each answer of the own service, beside the answer's way to
-  Claude Code, which never waits for it. One call runs at a time and only the newest answer waits for its turn, with what only a
-  skipped answer of the same login carried: every call takes one of the few workers that each request needs too, for seconds
-  while another program holds the file.
+  Claude Code, which never waits for it. Only the newest answer waits for its turn, with what only a skipped answer of the same login carried.
+- `src/one-at-a-time.ts`: has C keep something in a file by one call at a time, since each takes one of the few workers that every
+  request needs too, for seconds while another program holds the file; it tells the log once what went wrong.
+- `src/served-record.ts`: C's record of who served each model last, handed to every step and kept by `routing.keep_servers`. Both files
+  are the same in opencode-proxy.
 - `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`.
 - `src/zone.ts`: the machine's zone offset and short name at an instant, from `Intl`, which C names a reset in.
 
@@ -148,6 +150,10 @@ that failed or is silent it is served, which the log and a line before the answe
 plugin's own folder. While that provider is down or silent the prompt is refused, naming it and the one that offers the model
 too, rather than sent to somebody the user did not choose. Once the user switched it off or removed it, or it offers the model
 no more, the other one serves, which the log says once (`alpha serves ..., which beta served before`) and a line before the answer.
+C holds who served each model last in memory: read once at the start, which the first prompts wait for, and again after each request, by one
+call at a time that no request waits for. So what another running session's proxy wrote counts here from the prompt after the next one at the
+latest, or later while another program holds the file; what this one learned itself counts at once. A file that cannot be read at the start
+is an empty record, and the log says so once.
 
 **The line stands before the first answer of each window**, once for each model and provider, in answers a user reads in a
 window alone. It is taken off what this proxy sends later, to a provider, to the user's own login and upstream, so no model behind it

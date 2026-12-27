@@ -6,6 +6,7 @@ import type { OwnMemory } from "./own-memory.js";
 import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
 import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, Pair, RouteAnswer, Routing, SessionEntry, SessionPlan } from "./services.js";
+import type { ServedRecord } from "./served-record.js";
 import type { ProxySettings } from "./settings.js";
 import type { Strangers } from "./strangers.js";
 import { walk, type Request } from "./walk.js";
@@ -19,7 +20,7 @@ export interface Proxy {
   readonly port: number;
   readonly limits: LimitsAnswer;
   readonly catalog: Catalog;
-  readonly servedFile: string;
+  readonly servedRecord: ServedRecord;
   readonly ownMemory: OwnMemory;
   readonly limitsRecord: LimitsRecord;
   readonly sessionPlan: () => Promise<SessionPlan>;
@@ -155,7 +156,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
-  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedFile: proxy.servedFile, sessionPlan: proxy.sessionPlan, strangers: proxy.strangers, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
+  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedRecord: proxy.servedRecord, sessionPlan: proxy.sessionPlan, strangers: proxy.strangers, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
   await walk(walker, request, response, signal);
 }
 

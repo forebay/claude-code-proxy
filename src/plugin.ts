@@ -9,6 +9,7 @@ import { OwnMemory } from "./own-memory.js";
 import { serve, type Proxy } from "./serve.js";
 import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, CONNECTOR_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Connector, type Routing, type Session, type SessionPlan } from "./services.js";
 import { Strangers } from "./strangers.js";
+import { ServedRecord } from "./served-record.js";
 import { modelMapReader, readSettings, type ProxySettings } from "./settings.js";
 
 const CONNECTOR_CAPABILITY = "forebay.connector";
@@ -21,6 +22,7 @@ const LIMITS_FILE = "limits.json";
 interface Running {
   readonly server: Server;
   readonly catalog: Catalog;
+  readonly servedRecord: ServedRecord;
   readonly unwatch: () => void;
   readonly strangers: Strangers;
   readonly limitsRecord: LimitsRecord;
@@ -136,7 +138,6 @@ async function started(context: PluginContext): Promise<Running> {
   const enums = enumsOf(context, { routing, anthropic, log });
   const settings = await readSettings(required<Config>(context, "weivel.config"));
   const folder = await required<Paths>(context, "weivel.paths").plugin();
-  const servedFile = join(folder, SERVED_FILE);
   const connectorType = context.capability<Connector>(CONNECTOR_CAPABILITY);
   const writeLog = logWriter(log, enums);
   const warn = (message: string): void => writeLog([{ level: enums.routing.forebay_log_level.FOREBAY_LOG_WARN, message }]);
@@ -147,8 +148,9 @@ async function started(context: PluginContext): Promise<Running> {
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(connectorType, () => catalog.noticed());
   const ownMemory = new OwnMemory();
+  const servedRecord = await ServedRecord.opened(routing, join(folder, SERVED_FILE), warn);
   const limitsRecord = new LimitsRecord(routing, { file: join(folder, LIMITS_FILE), names: settings.limitHeaders }, ownMemory, warn);
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedFile, ownMemory, limitsRecord, sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedRecord, ownMemory, limitsRecord, sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     await refusalAsError(proxy.entry());
@@ -156,9 +158,10 @@ async function started(context: PluginContext): Promise<Running> {
   } catch (error) {
     unwatch();
     await catalog.release();
+    await servedRecord.release();
     throw error;
   }
-  return { server, catalog, unwatch, strangers: proxy.strangers, limitsRecord };
+  return { server, catalog, unwatch, strangers: proxy.strangers, servedRecord, limitsRecord };
 }
 
 async function stopped(stopping: Running): Promise<void> {
@@ -169,6 +172,7 @@ async function stopped(stopping: Running): Promise<void> {
     stopping.server.close(() => resolve());
     stopping.server.closeAllConnections();
   });
+  await stopping.servedRecord.release();
   await stopping.limitsRecord.ended();
 }
 
