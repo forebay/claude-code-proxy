@@ -304,7 +304,7 @@ async function started(installs: readonly Install[], prepared: (home: Home) => v
     warn: (message: string) => logged.push({ level: "warn", message }),
     error: (message: string) => logged.push({ level: "error", message }),
   };
-  askedWith((installs[0]!.settings.proxy as { port: number }).port, () => entryOf(home));
+  askedWith((installs[0]!.settings.proxy as { port: number }).port, () => entryOf(home), String(installs[0]!.settings.upstream));
   const host = await startHost({ hostLibraryPath: home.runtime, arguments: [LANGUAGE, HOST_ID], log });
   const run = { home, host, logged };
   running.push(run);
@@ -2215,6 +2215,53 @@ describe("two plugins that go by one provider name", () => {
     expect(calls()).toEqual([0, 0]);
     disable(run.home, "zeta");
     expect((await ask(port)).body).toContain("the provider alpha is switched off, so nothing serves");
+  }, RUN_BOUND);
+});
+
+describe("a window that was started for another address than the proxy sends to", () => {
+  const KEPT_BACK = "claude-code-proxy kept your request back: this window was not started for the address the proxy sends it to. Close every window of Claude Code and start again.";
+  const ELSEWHERE = "https://models.example/v1";
+  const PLACEHOLDER = { authorization: "Bearer sk-ant-loader-proxy" };
+  const OWN_KEY = { "x-api-key": "sk-ant-own-key" };
+  const PROFILE = { method: "GET", path: "/api/oauth/profile" };
+  const PROMPT = { path: "/v1/messages", body: OWN_BODY };
+
+  function expectKeptBack(answer: Answer): void {
+    expect(answer).toMatchObject({ status: 503, headers: { "x-should-retry": "false" } });
+    expect(JSON.parse(answer.body)).toEqual({ type: "error", error: { type: "api_error", message: KEPT_BACK } });
+  }
+
+  it.each([
+    ["with nothing chosen", {}],
+    ["for a model set to the own login, before a provider", chained({ opus: [OWN_LOGIN, ALPHA] })],
+  ])("has no request sent on, %s, and none that carries a login and names no address", async (_when, chosen) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, { ...NOTHING_CHOSEN, ...chosen }), providerInstall("alpha", "plain")]);
+    for (const what of [PROMPT, PROFILE]) {
+      for (const headers of [LOGIN, OWN_KEY]) {
+        for (const address of [ELSEWHERE, `${upstream.url}/`, "", null]) expectKeptBack(await sent(port, { ...what, headers, address }));
+      }
+    }
+    expectKeptBack(await sent(port, { ...PROFILE, headers: PLACEHOLDER, address: ELSEWHERE }));
+    expect(upstream.received).toEqual([]);
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledTokens).toEqual([]);
+    await run.host.stop();
+    expect(loggedIn(run.home)).not.toContain(ELSEWHERE);
+  }, RUN_BOUND);
+
+  it("needs no address without a login of its own, and is served by a provider, whom nothing of it reaches", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "as-asked")]);
+    expect((await sent(port, { ...PROFILE, headers: PLACEHOLDER, address: null })).headers["x-upstream"]).toBe("fake");
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: MESSAGES, address: ELSEWHERE })).status).toBe(200);
+    expect(JSON.stringify(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledHeaders)).not.toContain("upstream");
+  }, RUN_BOUND);
+
+  it("is told apart by the address as a header carries it, which goes no further", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, { ...NOTHING_CHOSEN, upstream: `${upstream.url}/a b/\u00e9` })]);
+    expect((await sent(port, { ...PROMPT, headers: LOGIN, address: `${upstream.url}/a%20b/%C3%A9` })).headers["x-upstream"]).toBe("fake");
+    expect(Object.keys(upstream.received[0]!.headers).filter((name) => name.includes("upstream"))).toEqual([]);
   }, RUN_BOUND);
 });
 
