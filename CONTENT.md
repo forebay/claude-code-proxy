@@ -72,7 +72,7 @@ capability by id through its context, and reads its settings and writes its log 
   request needs too, for seconds while another program holds the file; it tells the log once what went wrong,
   and a stop waits for it no longer than it is told to.
 - `src/served-record.ts`: C's record of who served each model last, handed to every step and kept by `routing.keep_servers`. Both files
-  are those of opencode-proxy, whose record tells its list of models of each reading too.
+  are those of opencode-proxy.
 - `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`.
 - `src/zone.ts`: the machine's zone offset and short name at an instant, from `Intl`, which C names a reset in.
 
