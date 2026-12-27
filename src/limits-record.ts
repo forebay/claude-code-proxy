@@ -88,12 +88,12 @@ export class LimitsRecord {
   /** Has what the answer tells kept, after the call that runs now and in place of what waited for it. */
   keep(login: number, answered: IncomingMessage): void {
     if (login === 0) return;
-    this.#turns.tell({ login, headers: pairsOf(answered.headers), status: answered.statusCode!, now: Date.now() });
+    void this.#turns.tell({ login, headers: pairsOf(answered.headers), status: answered.statusCode!, now: Date.now() });
   }
 
-  /** Settles once all that was told is kept, which nothing may be told after. */
-  async ended(): Promise<void> {
-    await this.#turns.ended();
+  /** Settles once all that was told is kept, which nothing may be told after, or after that many milliseconds. */
+  async ended(milliseconds: number): Promise<void> {
+    await this.#turns.stopped(milliseconds);
   }
 
   /** Has C keep it and answers what went wrong, null for nothing. */

@@ -16,6 +16,8 @@ const CONNECTOR_CAPABILITY = "forebay.connector";
 
 /** The file of the plugin's own in which C keeps who served a model. */
 const SERVED_FILE = "served.json";
+/** How long a stop waits for its files, both at once. */
+const STOP_MILLISECONDS = 3000;
 /** The file of the plugin's own in which C keeps what the own service tells of the login's limits. */
 const LIMITS_FILE = "limits.json";
 
@@ -158,7 +160,7 @@ async function started(context: PluginContext): Promise<Running> {
   } catch (error) {
     unwatch();
     await catalog.release();
-    await servedRecord.release();
+    await servedRecord.release(STOP_MILLISECONDS);
     throw error;
   }
   return { server, catalog, unwatch, strangers: proxy.strangers, servedRecord, limitsRecord };
@@ -172,8 +174,7 @@ async function stopped(stopping: Running): Promise<void> {
     stopping.server.close(() => resolve());
     stopping.server.closeAllConnections();
   });
-  await stopping.servedRecord.release();
-  await stopping.limitsRecord.ended();
+  await Promise.all([stopping.servedRecord.release(STOP_MILLISECONDS), stopping.limitsRecord.ended(STOP_MILLISECONDS)]);
 }
 
 function proxyPlugin(): { activate(context: PluginContext): Promise<void>; deactivate(): Promise<void> } {

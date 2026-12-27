@@ -2064,11 +2064,67 @@ describe("a model asked for by its own id, which another provider comes to offer
     expect(servedIn(run.home)).toEqual({ [model]: "beta" });
   }, RUN_BOUND);
 
+  /** The proxy started again while another program holds served.json, where beta stands, by when alpha offers the model too and beta went. */
+  const startedOverAHeldFile = async (): Promise<{ port: number; run: Running; release: () => void }> => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "stream", { model: "plain-small" }), providerInstall("beta", "stream", { model })]);
+    expect(told(await ask(port, "one"))).toBe("beta");
+    await vi.waitFor(() => expect(servedIn(run.home)).toEqual({ [model]: "beta" }), { timeout: 5000 });
+    setIn(run.home, "alpha", { model });
+    const release = heldAlone(servedFileOf(run.home));
+    await replaced(run);
+    const again = running.find(({ home }) => home === run.home)!;
+    end(again, "beta");
+    return { port, run: again, release };
+  };
+
+  it.runIf(process.platform === "win32")("is sent to nobody else once served.json can be read, though it could not when the proxy started", async () => {
+    const { port, run, release } = await startedOverAHeldFile();
+    await waited(2500);
+    release();
+    await waited(1500);
+
+    const held = await ask(port, "one");
+
+    expect(held.status, held.body).toBe(503);
+    expect(JSON.parse(held.body).error.message).toContain(`it served ${model} last, so nothing was sent to alpha, which offers it too: `);
+    expect(servedIn(run.home)).toEqual({ [model]: "beta" });
+  }, RUN_BOUND);
+
+  it.runIf(process.platform === "win32")("waits two seconds for a served.json that stays held, and what it chose meanwhile takes nothing from what the file says", async () => {
+    const { port, run, release } = await startedOverAHeldFile();
+    await waited(3100);
+    const begun = performance.now();
+    expect(told(await ask(port, "one")).split(",")[0]).toBe("alpha");
+    expect(performance.now() - begun).toBeLessThan(2800);
+    release();
+    await waited(1500);
+
+    const after = await ask(port, "one");
+
+    expect(after.status, after.body).toBe(503);
+    expect(servedIn(run.home)).toEqual({ [model]: "beta" });
+    await run.host.stop();
+    expect(loggedIn(run.home).match(/so it is not known which provider served a model before/g)).toHaveLength(1);
+  }, RUN_BOUND);
+
+  it.runIf(process.platform === "win32")("is known after a stop too when served.json was let go only by then", async () => {
+    const { port, run } = await restarted((home) => disable(home, "beta"));
+    await vi.waitFor(() => expect(servedIn(run.home)).toEqual({ [model]: "beta" }), { timeout: 5000 });
+    expect((await sent(port, { path: "/v1/messages/count_tokens", body: asking(model) })).status).toBe(200);
+    const release = heldAlone(servedFileOf(run.home));
+    setTimeout(release, 4500);
+    expect(told(await ask(port, "one")).split(",")[0]).toBe("alpha");
+    await waited(4000);
+    await run.host.stop();
+    expect(servedIn(run.home)).toEqual({ [model]: "alpha" });
+  }, RUN_BOUND);
+
   it("goes where another proxy's answer went with the prompt after the next at the latest, and keeps what that one wrote of others", async () => {
     const { port, run } = await restarted(() => undefined);
     const file = servedFileOf(run.home);
     await vi.waitFor(() => expect(servedIn(run.home)).toEqual({ [model]: "beta" }), { timeout: 5000 });
-    writeFileSync(file, JSON.stringify({ format: 1, served: { [model]: { provider: "alpha" }, "another-model": { provider: "gamma" } } }));
+    writeFileSync(file, JSON.stringify({ format: 1, served: { [model]: { provider: "alpha", at: Date.now() }, "another-model": { provider: "gamma", at: 0 } } }));
     await sent(port, { path: "/v1/messages/count_tokens", body: asking(model) });
     await waited(300);
     expect(told(await ask(port, "one"))).toBe("alpha");
@@ -2587,6 +2643,19 @@ describe("the limits the service tells of the user's own login", () => {
     const latest = String(upstream.received.length + 1);
     await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
     await vi.waitFor(() => expect(limitsIn(run.home)).toEqual({ "7d-utilization": latest }), { timeout: 10_000 });
+  }, RUN_BOUND);
+
+  it.runIf(process.platform === "win32")("hold up a stop for about three seconds at most while another program holds them and served.json", async () => {
+    const { port, run } = await bothChosen();
+    await vi.waitFor(() => expect(servedFileOf(run.home) + limitsFileOf(run.home)).toContain("limits.json"), { timeout: 5000 });
+    writeFileSync(join(dirname(limitsFileOf(run.home)), "served.json"), JSON.stringify({ format: 1, served: {} }));
+    const releases = [limitsFileOf(run.home), servedFileOf(run.home)].map(heldAlone);
+    await inWaves(ownAndProviders(port), 20, 4, 50);
+    const begun = performance.now();
+    await run.host.stop().finally(() => releases.forEach((release) => release()));
+    const took = performance.now() - begun;
+    await waited(1500);
+    expect(took).toBeLessThan(4000);
   }, RUN_BOUND);
 
   it("of many answers at once end at the newest, and nobody is told that another program holds the file", async () => {

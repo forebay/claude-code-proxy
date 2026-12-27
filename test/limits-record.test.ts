@@ -89,16 +89,25 @@ describe("the record of a login's limits", () => {
 
   it("ends once the newest answer is kept", async () => {
     const { record, calls, next } = recordOver();
-    await record.ended();
+    await record.ended(3000);
     record.keep(1, answer({ [USED]: "1" }));
     record.keep(1, answer({ [USED]: "2" }));
     let hasEnded = false;
-    void record.ended().then(() => (hasEnded = true));
+    void record.ended(3000).then(() => (hasEnded = true));
     await next();
     expect(hasEnded).toBe(false);
     await next();
     expect(hasEnded).toBe(true);
     expect(calls).toHaveLength(2);
+  });
+
+  it("ends after the time it is given when a call does not, and starts none for what still waits", async () => {
+    const { record, calls, next } = recordOver();
+    record.keep(1, answer({ [USED]: "1" }));
+    record.keep(1, answer({ [USED]: "2" }));
+    await record.ended(20);
+    await next();
+    expect(calls).toHaveLength(1);
   });
 
   it("goes on after a call that failed, and says what failed once", async () => {
