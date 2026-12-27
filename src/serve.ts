@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import { NotMeantForUpstream, takenAddress } from "./meant-for.js";
 import type { OwnMemory } from "./own-memory.js";
 import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
@@ -145,12 +146,12 @@ async function promptModels(proxy: Proxy, { operation }: Request, body: Buffer):
   return (await proxy.anthropic.prompt_models({ argument: { bytes: body } })).models;
 }
 
-async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<void> {
+async function routed(proxy: Proxy, incoming: IncomingMessage, address: string | undefined, response: ServerResponse, signal: AbortSignal): Promise<void> {
   const body = await bodyOf(incoming, proxy.limits.max_request_bytes);
   const route = await proxy.anthropic.route_request({ argument: { method: incoming.method!, path: incoming.url!, has_body: body.length > 0 ? 1 : 0 } });
   const request = await requestOf(proxy, route, incoming, body, response);
   const { upstream, placeholderAuthorization } = proxy.settings;
-  const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
+  const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, address, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
@@ -170,15 +171,27 @@ async function failed(proxy: Proxy, response: ServerResponse, error: unknown): P
   await envelope(proxy, response, failure.status, failure.reply_kind, failure.message);
 }
 
+const SERVICE_UNAVAILABLE = 503;
+
+/** @implNote A 403 would have Claude Code take the user's own login for refused, and a repeat would be kept back as well. */
+async function keptBack(proxy: Proxy, response: ServerResponse, { message }: NotMeantForUpstream): Promise<void> {
+  await envelope(proxy, response, SERVICE_UNAVAILABLE, proxy.enums.routing.forebay_reply_kind.FOREBAY_REPLY_API_ERROR, message, [{ name: "x-should-retry", value: "false" }]);
+}
+
+function answeredFailure(proxy: Proxy, incoming: IncomingMessage, response: ServerResponse, error: unknown): Promise<void> {
+  if (error instanceof BodyTooLarge) return tooLarge(proxy, incoming, response);
+  return error instanceof NotMeantForUpstream ? keptBack(proxy, response, error) : failed(proxy, response, error);
+}
+
 /** Answers one request to the proxy, asking C at every turn: the arrival, the route, the decode and each step. */
 export async function serve(proxy: Proxy, incoming: IncomingMessage, response: ServerResponse): Promise<void> {
   const signal = disconnectSignal(response);
+  const address = takenAddress(incoming);
   try {
     if (await answeredArrival(proxy, incoming, response)) return;
-    await routed(proxy, incoming, response, signal);
+    await routed(proxy, incoming, address, response, signal);
   } catch (error) {
     if (signal.aborted) return;
-    const answered = error instanceof BodyTooLarge ? tooLarge(proxy, incoming, response) : failed(proxy, response, error);
-    await answered.catch(() => response.destroy());
+    await answeredFailure(proxy, incoming, response, error).catch(() => response.destroy());
   }
 }
