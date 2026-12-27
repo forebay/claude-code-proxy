@@ -283,6 +283,8 @@ export interface Routing {
     };
   }): Promise<Routed>;
   reply_headers(input: { argument: { headers: readonly Pair[]; rewritten: number } }): Promise<{ headers: readonly Pair[] }>;
+  /** Waits for the disk, away from the event loop. */
+  keep_headers(input: { argument: { record_file: string; names: unknown; headers: readonly Pair[]; status: number; now: number; door: string; login: number } }): Promise<{ unkept: string | null }>;
   arrival(input: { argument: { path: string; headers: readonly Pair[]; port: number; secret: string; earlier_secrets: readonly string[] } }): Promise<ArrivalAnswer>;
   port(input: { argument: { value: unknown; interface_command: unknown; failure?: { in_use: number; detail: string } } }): Promise<{ port: number; address: string }>;
   failure(input: { argument: { reason: number; upstream?: unknown; detail: string } }): Promise<FailureAnswer>;

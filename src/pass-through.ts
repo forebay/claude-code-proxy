@@ -1,5 +1,6 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
+import type { LimitsRecord } from "./limits-record.js";
 import type { Anthropic, FailureAnswer, LogLine, Routed, Routing, RoutingEnums } from "./services.js";
 import { headersOf, pairsOf, writeBody } from "./wire.js";
 
@@ -10,6 +11,7 @@ export interface PassThrough {
   readonly upstream: unknown;
   readonly placeholderAuthorization: unknown;
   readonly keyHeaders: readonly string[];
+  readonly limitsRecord: LimitsRecord;
   readonly writeLog: (lines: readonly LogLine[]) => void;
 }
 
@@ -44,7 +46,10 @@ export async function sent(through: PassThrough, request: IncomingMessage, body:
     placeholder_key_headers: through.keyHeaders,
   };
   const routed = await through.routing.pass_through({ argument });
-  return sentTo(routed, request.method!, bytes, signal);
+  const login = through.limitsRecord.loginOf(routed.secret_headers);
+  const answered = await sentTo(routed, request.method!, bytes, signal);
+  if ("incoming" in answered) through.limitsRecord.keep(login, answered.incoming);
+  return answered;
 }
 
 export function unreachable(through: PassThrough, error: Error): Promise<FailureAnswer> {

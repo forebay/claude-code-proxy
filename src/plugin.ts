@@ -4,6 +4,7 @@ import type { PluginContext } from "@weivel/typescript/context";
 import type { Paths } from "@weivel/typescript/standard";
 import { Catalog } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import { LimitsRecord } from "./limits-record.js";
 import { OwnMemory } from "./own-memory.js";
 import { serve, type Proxy } from "./serve.js";
 import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, CONNECTOR_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Connector, type Routing, type Session, type SessionPlan } from "./services.js";
@@ -14,6 +15,8 @@ const CONNECTOR_CAPABILITY = "forebay.connector";
 
 /** The file of the plugin's own in which C keeps who served a model. */
 const SERVED_FILE = "served.json";
+/** The file of the plugin's own in which C keeps what the own service tells of the login's limits. */
+const LIMITS_FILE = "limits.json";
 
 interface Running {
   readonly server: Server;
@@ -131,7 +134,8 @@ async function started(context: PluginContext): Promise<Running> {
   const session = required<Session>(context, "spisor.session");
   const enums = enumsOf(context, { routing, anthropic, log });
   const settings = await readSettings(required<Config>(context, "weivel.config"));
-  const servedFile = join(await required<Paths>(context, "weivel.paths").plugin(), SERVED_FILE);
+  const folder = await required<Paths>(context, "weivel.paths").plugin();
+  const servedFile = join(folder, SERVED_FILE);
   const connectorType = context.capability<Connector>(CONNECTOR_CAPABILITY);
   const writeLog = logWriter(log, enums);
   const warn = (message: string): void => writeLog([{ level: enums.routing.forebay_log_level.FOREBAY_LOG_WARN, message }]);
@@ -141,7 +145,9 @@ async function started(context: PluginContext): Promise<Running> {
   const catalog = await Catalog.opened({ providers, pluginOf, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, modelMap: modelMapReader(session, settings, warn), switchedOff: switchedOffReader(session, warn), writeLog, now: steadyNow });
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(connectorType, () => catalog.noticed());
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedFile, ownMemory: new OwnMemory(), sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
+  const ownMemory = new OwnMemory();
+  const limitsRecord = new LimitsRecord(routing, { file: join(folder, LIMITS_FILE), names: settings.limitHeaders }, ownMemory, warn);
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedFile, ownMemory, limitsRecord, sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     await refusalAsError(proxy.entry());

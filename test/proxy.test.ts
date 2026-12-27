@@ -2398,3 +2398,80 @@ describe("a model set to the user's own login", () => {
     expect(upstream.received).toEqual([]);
   }, RUN_BOUND);
 });
+
+describe("the limits the service tells of the user's own login", () => {
+  const LIMIT = "anthropic-ratelimit-unified-";
+  const SCOPES = JSON.stringify({ others: { "limit-1": { utilization: 0.12, resets_at: 1700000000, at_limit: false } } });
+
+  /** Has the service answer with those limits, beside what tells whose they are. */
+  function toldWith(limits: Record<string, string>, status = 200): void {
+    const headers = Object.fromEntries(Object.entries(limits).map(([name, value]) => [LIMIT + name, value]));
+    upstream.answersWith((response) => {
+      response.writeHead(status, { "content-type": "application/json", "anthropic-organization-id": "org-of-the-user", "set-cookie": "id=of-the-user", ...headers });
+      response.end("{}");
+    });
+  }
+
+  function limitsFileOf(home: Home): string {
+    const [served] = readdirSync(home.base, { recursive: true, encoding: "utf8" }).filter((file) => /claude-code-proxy[\\/]limits\.json$/.test(file));
+    return served === undefined ? "" : join(home.base, served);
+  }
+
+  function limitsIn(home: Home): Record<string, string> {
+    const file = limitsFileOf(home);
+    if (file === "") return {};
+    const { headers } = JSON.parse(readFileSync(file, "utf8")) as { headers: Record<string, { value: string }> };
+    return Object.fromEntries(Object.entries(headers).map(([name, { value }]) => [name.replace(LIMIT, ""), value]));
+  }
+
+  async function ownAlone(mode = "plain", chain: unknown[] = [OWN_LOGIN]): Promise<{ port: number; run: Running }> {
+    const port = await freePort();
+    return { port, run: await started([proxyInstall(port, chained({ opus: chain })), providerInstall("alpha", mode)]) };
+  }
+
+  it("are kept with their time, and nothing else of the answer or the request", async () => {
+    const { port, run } = await ownAlone();
+    const limits = { "5h-utilization": "0.07", "5h-reset": "1700000100", "7d-utilization": "0.42", "7d-reset": "1700000200", "usage-scopes": SCOPES };
+    toldWith({ ...limits, "7d-status": "allowed" });
+    const before = Date.now();
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })).status).toBe(200);
+    await vi.waitFor(() => expect(limitsIn(run.home)).toEqual(limits), { timeout: 5000 });
+    const text = readFileSync(limitsFileOf(run.home), "utf8");
+    expect(text).not.toMatch(/of-the-user|the-users-own|allowed/);
+    for (const { at } of Object.values(JSON.parse(text).headers as Record<string, { at: number }>)) {
+      expect(at).toBeGreaterThanOrEqual(before);
+      expect(at).toBeLessThanOrEqual(Date.now());
+    }
+    expect(upstream.received).toHaveLength(1);
+  }, RUN_BOUND);
+
+  it("go when another login answers", async () => {
+    const { port, run } = await ownAlone();
+    toldWith({ "7d-utilization": "0.42", "7d-reset": "1700000200" });
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    await vi.waitFor(() => expect(limitsIn(run.home)).toEqual({ "7d-utilization": "0.42", "7d-reset": "1700000200" }), { timeout: 5000 });
+    toldWith({});
+    await sent(port, { path: "/v1/messages", headers: { ...LOGIN, authorization: "Bearer another-login" }, body: OWN_BODY });
+    await vi.waitFor(() => expect(limitsIn(run.home)).toEqual({}), { timeout: 5000 });
+  }, RUN_BOUND);
+
+  it("are kept of an answer nobody is handed, as when the login is at its limit and a provider answers", async () => {
+    const { port, run } = await ownAlone("plain", [OWN_LOGIN, ALPHA]);
+    toldWith({ "7d-utilization": "1" }, 429);
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })).status).toBe(200);
+    await vi.waitFor(() => expect(limitsIn(run.home)).toEqual({ "7d-utilization": "1" }), { timeout: 5000 });
+  }, RUN_BOUND);
+
+  it("cost no answer when they cannot be kept, which the log says once", async () => {
+    const { port, run } = await ownAlone();
+    toldWith({ "7d-utilization": "0.42" });
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    await vi.waitFor(() => expect(limitsIn(run.home)).toEqual({ "7d-utilization": "0.42" }), { timeout: 5000 });
+    writeFileSync(limitsFileOf(run.home), JSON.stringify({ format: 99 }));
+    const answers = [await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY }), await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })];
+    expect(answers.map(({ status }) => status)).toEqual([200, 200]);
+    await waited(500);
+    await run.host.stop();
+    expect(loggedIn(run.home).split("so what a reply told was not kept in it").length - 1).toBe(1);
+  }, RUN_BOUND);
+});

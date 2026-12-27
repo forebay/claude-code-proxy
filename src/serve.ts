@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import type { LimitsRecord } from "./limits-record.js";
 import type { OwnMemory } from "./own-memory.js";
 import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
@@ -20,6 +21,7 @@ export interface Proxy {
   readonly catalog: Catalog;
   readonly servedFile: string;
   readonly ownMemory: OwnMemory;
+  readonly limitsRecord: LimitsRecord;
   readonly sessionPlan: () => Promise<SessionPlan>;
   /** The secret the session's windows ask with, as it stands now. */
   readonly entry: () => Promise<SessionEntry>;
@@ -149,7 +151,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const route = await proxy.anthropic.route_request({ argument: { method: incoming.method!, path: incoming.url!, has_body: body.length > 0 ? 1 : 0 } });
   const request = await requestOf(proxy, route, incoming, body, response);
   const { upstream, placeholderAuthorization } = proxy.settings;
-  const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
+  const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, placeholderAuthorization, keyHeaders: route.key_headers ?? [], limitsRecord: proxy.limitsRecord, writeLog: proxy.writeLog };
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
