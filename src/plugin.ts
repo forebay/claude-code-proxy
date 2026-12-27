@@ -4,6 +4,7 @@ import type { PluginContext } from "@weivel/typescript/context";
 import type { Paths } from "@weivel/typescript/standard";
 import { Catalog } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import { LimitsRecord } from "./limits-record.js";
 import { OwnMemory } from "./own-memory.js";
 import { serve, type Proxy } from "./serve.js";
 import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, CONNECTOR_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Connector, type Routing, type Session, type SessionPlan } from "./services.js";
@@ -15,8 +16,10 @@ const CONNECTOR_CAPABILITY = "forebay.connector";
 
 /** The file of the plugin's own in which C keeps who served a model. */
 const SERVED_FILE = "served.json";
-/** How long a stop waits for that file. */
+/** How long a stop waits for its files, both at once. */
 const STOP_MILLISECONDS = 3000;
+/** The file of the plugin's own in which C keeps what the own service tells of the login's limits. */
+const LIMITS_FILE = "limits.json";
 
 interface Running {
   readonly server: Server;
@@ -24,6 +27,7 @@ interface Running {
   readonly servedRecord: ServedRecord;
   readonly unwatch: () => void;
   readonly strangers: Strangers;
+  readonly limitsRecord: LimitsRecord;
 }
 
 /**
@@ -145,8 +149,10 @@ async function started(context: PluginContext): Promise<Running> {
   const catalog = await Catalog.opened({ providers, pluginOf, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, modelMap: modelMapReader(session, settings, warn), switchedOff: switchedOffReader(session, warn), writeLog, now: steadyNow });
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(connectorType, () => catalog.noticed());
+  const ownMemory = new OwnMemory();
   const servedRecord = await ServedRecord.opened(routing, join(folder, SERVED_FILE), warn);
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedRecord, ownMemory: new OwnMemory(), sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
+  const limitsRecord = new LimitsRecord(routing, { file: join(folder, LIMITS_FILE), names: settings.limitHeaders }, ownMemory, warn);
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedRecord, ownMemory, limitsRecord, sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     await refusalAsError(proxy.entry());
@@ -157,7 +163,7 @@ async function started(context: PluginContext): Promise<Running> {
     await servedRecord.release(STOP_MILLISECONDS);
     throw error;
   }
-  return { server, catalog, unwatch, strangers: proxy.strangers, servedRecord };
+  return { server, catalog, unwatch, strangers: proxy.strangers, servedRecord, limitsRecord };
 }
 
 async function stopped(stopping: Running): Promise<void> {
@@ -168,7 +174,7 @@ async function stopped(stopping: Running): Promise<void> {
     stopping.server.close(() => resolve());
     stopping.server.closeAllConnections();
   });
-  await stopping.servedRecord.release(STOP_MILLISECONDS);
+  await Promise.all([stopping.servedRecord.release(STOP_MILLISECONDS), stopping.limitsRecord.ended(STOP_MILLISECONDS)]);
 }
 
 function proxyPlugin(): { activate(context: PluginContext): Promise<void>; deactivate(): Promise<void> } {

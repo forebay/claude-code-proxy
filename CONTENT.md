@@ -68,6 +68,8 @@ capability by id through its context, and reads its settings and writes its log 
   an open round; any other request reads the catalog as it stands and waits only when a step answers refresh models.
   An answer refused on its way into C, or by it, counts as failed, so the provider is asked again after the usual pause.
   It reports a provider that joins or leaves at once, so one that comes and goes between two requests counts too.
+- `src/limits-record.ts`: hands `routing.keep_headers` the headers of each answer of the own service, beside the answer's way to
+  Claude Code, which never waits for it. Only the newest answer waits for its turn, with what only a skipped answer of the same login carried.
 - `src/one-at-a-time.ts`: has C keep something in a file by one call at a time, since each takes one of the few workers that every
   request needs too, for seconds while another program holds the file; it tells the log once what went wrong,
   and a stop waits for it no longer than it is told to.
@@ -156,7 +158,7 @@ a time more than ten minutes ahead counts as unknown. **Until the file was read 
 provider depends on it has it read again and waits for that, two seconds at most**, which C asks for by a step of its own: more than one
 provider offers the model, or one does and the session has another that the user did not switch off. It then goes on as with an empty record, which the log
 says once. After three such waits in vain a prompt waits a tenth of a second at most, enough for a file that can be opened again. What such a prompt chose never replaces a choice the
-file turns out to hold. A stop tries a write that failed last once more and waits three seconds at most for the file; what is not written
+file turns out to hold. A stop tries a write that failed last once more and waits three seconds at most for this file and `limits.json` together; what is not written
 by then is lost.
 
 **The line stands before the first answer of each window**, once for each model and provider, in answers a user reads in a
@@ -223,6 +225,13 @@ came and the answer comes back as it came, compressed ones and streams included;
 - After a 429 to a message the login is passed over for that model until the reset the answer named, while another target
   runs. `src/own-memory.ts` keeps the time in memory, for the login too: it is told from another by a digest under a key
   drawn at each start, so nothing of the login is kept. A limit on counting tokens holds no message back.
+- **What an answer tells of the login's limits is kept for the interface** in `limits.json` in the plugin's own folder, read with
+  `routing.kept_headers`: the headers `limitHeaders` names and no other, of answers nobody was handed too. No request is ever made for them.
+  A name that carries a credential is refused, and so is `anthropic-organization-id`, which tells whose login it is; nothing is kept
+  until it is taken out, which the log says. By default these are the shares used and the resets of the 5 hour and the 7 day window, and the limits of single models. No documentation
+  of the API names these headers; the 5 hour ones came in no answer to the login tried on 2026-12-25 and are kept if they come, since
+  Claude Code documents both windows, each of which may be missing (`https://code.claude.com/docs/en/statusline`). The file names no
+  login: it holds those of the one that answered last, and another login's replace them, a renewed one's included.
 - When every target is limited, Claude Code is told the first reset, at which one of them answers again.
 - **A provider before the login that is late** joins only while nobody is connected, so an answer in its place ends the connection.
   One request right after another still leaves it no gap, and the login answers meanwhile; the launch says so.
@@ -269,7 +278,7 @@ Read on 2026-12-22 under `https://code.claude.com/docs/en/`: [1] `data-usage`, [
 `plugin.json`'s `config.defaults` hold `upstream`, `proxy.port` (34567) and the placeholder credential
 `proxy.placeholderAuthorization`, and the routing profile under `routing`: the tier source provider, tier order and
 fallback, the tier pattern, the native model pattern, the default limits and the command the no-model reply
-names. A stored model map goes under `routing.modelMap`, each slot a list of `{provider, model}` or `{ownLogin: true}`. `settings` declares
+names. `limitHeaders` names the headers kept of the own service's answers. A stored model map goes under `routing.modelMap`, each slot a list of `{provider, model}` or `{ownLogin: true}`. `settings` declares
 each of those defaults by its dotted key, with its type, its layer (portable) and its label, which is what
 spisor-interface lists as the proxy's settings, those marked `advanced` below the port, the one its users may need.
 

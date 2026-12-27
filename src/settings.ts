@@ -6,6 +6,8 @@ export interface ProxySettings {
   readonly placeholderAuthorization: unknown;
   readonly profile: RoutingProfile;
   readonly interfaceCommand: unknown;
+  /** The names of the headers that tell of the own login's limits. */
+  readonly limitHeaders: unknown;
   /** The settings record `model_map` reads the stored map from, `routing` as the config holds it. */
   readonly record: { readonly routing: unknown };
 }
@@ -83,6 +85,7 @@ export async function readSettings(config: Config): Promise<ProxySettings> {
     placeholderAuthorization: await settingOf(config, "proxy.placeholderAuthorization"),
     profile: profileOf(routing),
     interfaceCommand: member(routing, "interfaceCommand"),
+    limitHeaders: await settingOf(config, "limitHeaders"),
     record: { routing },
   };
 }

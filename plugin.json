@@ -48,7 +48,14 @@
         "defaultContext": 0,
         "defaultOutput": 64000,
         "interfaceCommand": "claude-code-loader"
-      }
+      },
+      "limitHeaders": [
+        "anthropic-ratelimit-unified-5h-utilization",
+        "anthropic-ratelimit-unified-5h-reset",
+        "anthropic-ratelimit-unified-7d-utilization",
+        "anthropic-ratelimit-unified-7d-reset",
+        "anthropic-ratelimit-unified-usage-scopes"
+      ]
     }
   },
   "settings": {
@@ -63,6 +70,7 @@
     "routing.defaultContext": {"type": "number", "layer": "portable", "advanced": true, "label": "Context window of a model whose provider states none, 0 for unknown"},
     "routing.defaultOutput": {"type": "number", "layer": "portable", "advanced": true, "label": "Most tokens asked of a model whose provider states no output limit"},
     "routing.interfaceCommand": {"type": "text", "layer": "portable", "advanced": true, "label": "Command that opens the interface, named in a refusal"},
+    "limitHeaders": {"type": "list", "layer": "portable", "advanced": true, "label": "Headers that tell of your own login's limits, kept for the interface"},
     "routing.modelMap": {
       "type": "structured",
       "layer": "portable",
