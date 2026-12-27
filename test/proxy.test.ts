@@ -8,6 +8,7 @@ import { startHost, type RunningHost } from "@weivel/typescript/program";
 import { freePort } from "@weivel/typescript/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { abandonedAfterFirstBytes, askedWith, pending, sent, type Answer } from "./fixtures/client.js";
+import { heldAlone } from "./fixtures/held-file.js";
 import { bundled, homeWith, HOST_ID, LANGUAGE, REPOSITORY, type Home, type Install } from "./fixtures/home.js";
 import { fakeUpstream, type Upstream } from "./fixtures/upstream.js";
 
@@ -1963,6 +1964,39 @@ describe("a model that two providers offer", () => {
   }, RUN_BOUND);
 });
 
+interface Waves {
+  readonly statuses: Set<number>;
+  readonly slowest: number;
+}
+
+/** The file of the proxy's own folder that keeps who served a model last. */
+function servedFileOf(home: Home): string {
+  const [file] = readdirSync(home.base, { recursive: true, encoding: "utf8" }).filter((each) => /-proxy[\\/]served\.json$/.test(each));
+  return file === undefined ? "" : join(home.base, file);
+}
+
+/** Who served each model last, as that file says. */
+function servedIn(home: Home): Record<string, string> {
+  const file = servedFileOf(home);
+  if (file === "") return {};
+  const { served: providers } = JSON.parse(readFileSync(file, "utf8")) as { served: Record<string, { provider: string }> };
+  return Object.fromEntries(Object.entries(providers).map(([id, { provider }]) => [id, provider]));
+}
+
+/** Sends `count` requests in waves of `size`, each asked for in turn, and answers how they went. */
+async function inWaves(asks: readonly (() => Promise<Answer>)[], count: number, size: number, pause: number): Promise<Waves> {
+  const asked: Promise<{ status: number; took: number }>[] = [];
+  while (asked.length < count) {
+    for (let each = 0; each < size; each++) {
+      const begun = performance.now();
+      asked.push(asks[each % asks.length]!().then(({ status }) => ({ status, took: performance.now() - begun })));
+    }
+    await waited(pause);
+  }
+  const answers = await Promise.all(asked);
+  return { statuses: new Set(answers.map(({ status }) => status)), slowest: Math.max(...answers.map(({ took }) => took)) };
+}
+
 describe("a model asked for by its own id, which another provider comes to offer", () => {
   const model = "plain-large";
   const CHANGED = `forebay: The provider of a model changed: alpha answers ${model} now, which beta answered before.`;
@@ -1999,6 +2033,46 @@ describe("a model asked for by its own id, which another provider comes to offer
 
     expect([told(await ask(port, "one")), told(await ask(port, "two"))]).toEqual(["beta", "beta"]);
     expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledModels).toEqual([]);
+  }, RUN_BOUND);
+
+  it.runIf(process.platform === "win32")("is answered as fast as before while another program holds served.json, and so is one with a slot", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, mapped({ sonnet: "alpha/other-model" })), providerInstall("alpha", "plain", { model: "other-model" }), providerInstall("beta", "plain", { model })]);
+    const asks = [asking(model), MESSAGES].map((body) => () => sent(port, { path: "/v1/messages", body }));
+    expect([served(await asks[0]!()), served(await asks[1]!())]).toEqual(["served by beta", "served by alpha"]);
+    await vi.waitFor(() => expect(servedIn(run.home)).toEqual({ [model]: "beta" }), { timeout: 5000 });
+    const before = await inWaves(asks, 40, 2, 100);
+    const release = heldAlone(servedFileOf(run.home));
+    const meanwhile = await inWaves(asks, 40, 2, 100).finally(release);
+    expect([...before.statuses, ...meanwhile.statuses]).toEqual([200, 200]);
+    expect(meanwhile.slowest, `${before.slowest} ms before`).toBeLessThan(before.slowest + 250);
+  }, RUN_BOUND);
+
+  it.runIf(process.platform === "win32")("waits for a held served.json once after a start, is then answered as by an empty record, and the log says so once", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("beta", "plain", { model })]);
+    const asks = [() => sent(port, { path: "/v1/messages", body: asking(model) })];
+    expect(served(await asks[0]!())).toBe("served by beta");
+    await vi.waitFor(() => expect(servedIn(run.home)).toEqual({ [model]: "beta" }), { timeout: 5000 });
+    const release = heldAlone(servedFileOf(run.home));
+    await replaced(run);
+    const answers = await inWaves(asks, 20, 2, 100).finally(release);
+    await running.at(-1)!.host.stop();
+    expect([...answers.statuses]).toEqual([200]);
+    expect(answers.slowest).toBeLessThan(2500);
+    expect(loggedIn(run.home).match(/so it is not known which provider served a model before/g)).toHaveLength(1);
+    expect(servedIn(run.home)).toEqual({ [model]: "beta" });
+  }, RUN_BOUND);
+
+  it("goes where another proxy's answer went with the prompt after the next at the latest, and keeps what that one wrote of others", async () => {
+    const { port, run } = await restarted(() => undefined);
+    const file = servedFileOf(run.home);
+    await vi.waitFor(() => expect(servedIn(run.home)).toEqual({ [model]: "beta" }), { timeout: 5000 });
+    writeFileSync(file, JSON.stringify({ format: 1, served: { [model]: { provider: "alpha" }, "another-model": { provider: "gamma" } } }));
+    await sent(port, { path: "/v1/messages/count_tokens", body: asking(model) });
+    await waited(300);
+    expect(told(await ask(port, "one"))).toBe("alpha");
+    expect(servedIn(run.home)).toEqual({ [model]: "alpha", "another-model": "gamma" });
   }, RUN_BOUND);
 
   it("goes to the other one after a restart once the user switched the first off, which every window is told once before the answer", async () => {

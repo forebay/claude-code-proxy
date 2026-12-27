@@ -138,8 +138,8 @@ export interface StepArgument {
   readonly report?: Report;
   /** A forebay_operation. */
   readonly operation: number;
-  /** The file C keeps in which provider last answered each model asked for by an id of its own. */
-  readonly served_file: string;
+  /** Who last answered each model asked for by an id of its own, as `servers_open` answered it. */
+  readonly servers?: Handle;
   /** Left out until a step asks for it. */
   readonly session?: SessionPlan;
   readonly own_service: OwnServiceArgument;
@@ -272,6 +272,9 @@ export interface Routing {
   step(input: { argument: StepArgument }): Promise<StepAnswer>;
   resolve(input: { argument: { profile: RoutingProfile; slots: readonly Slot[]; providers: readonly CatalogProvider[]; requested_model: string } }): Promise<ResolveAnswer>;
   limits(input: Record<string, never>): Promise<LimitsAnswer>;
+  servers_open(input: Record<string, never>): Promise<Handle>;
+  /** Waits for the disk, away from the event loop. */
+  keep_servers(input: { argument: { servers: Handle; record_file: string } }): Promise<{ unkept: string | null }>;
   pass_through(input: {
     argument: {
       upstream: unknown;
