@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Answerers } from "./answerers.js";
 import type { OwnMemory } from "./own-memory.js";
 import { handedOn, sent, unreachable, type PassThrough } from "./pass-through.js";
 import type { OwnServiceArgument, Pair, Report } from "./services.js";
@@ -94,6 +95,11 @@ export class OwnService {
   /** tellsRefusal for a window that was opened without the login. */
   tellsMissingLogin(): boolean {
     return this.#memory.tellsMissingLogin(this.#window);
+  }
+
+  /** Who answers each model asked for by its own id, and which window was told of it. */
+  get answerers(): Answerers {
+    return this.#memory.answerers;
   }
 
   keyTaken(key: string): void {

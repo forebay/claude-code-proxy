@@ -137,8 +137,15 @@ is gone it is refused, or goes on to what the user put behind that very model in
 prompt for the plain id of a model two offer goes by the user's slot that holds it; with none, or with two slots that hold it
 at different providers, it is refused, naming the ids to pick from. While a provider may still answer that it offers the
 model too, a plain id no slot holds waits for one round and is then refused, naming the full id that is sure; past a provider
-that failed or is silent it is served, and the log says by whom. The log says once when a plain id moves to another provider
-(`alpha served ..., which beta served before`).
+that failed or is silent it is served, which the log and a line before the answer say.
+
+**A plain id stays with the provider that served it**, also after a restart: which one that was stands in `served.json` in the
+plugin's own folder. While that provider is down or silent the prompt is refused, naming it and the one that offers the model
+too, rather than sent to somebody the user did not choose. Once the user switched it off or removed it, or it offers the model
+no more, the other one serves, which the log says once (`alpha serves ..., which beta served before`) and a line before the answer.
+
+**The line stands before the first answer of each window**, once for each model and provider, in answers a user reads in a
+window alone. It is taken off what is sent later, so no model reads it.
 
 ## Who may use the proxy
 

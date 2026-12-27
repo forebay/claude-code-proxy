@@ -258,6 +258,12 @@ function switched(home: Home, id: string, enabled: boolean): void {
   writeFileSync(settingsOf(home), JSON.stringify(settings));
 }
 
+/** Stores settings of a plugin's own, which its next start reads. */
+function setIn(home: Home, id: string, changed: Record<string, unknown>): void {
+  const file = home.installs.find((install) => install.id === id)!.settings_file;
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...changed }));
+}
+
 /**
  * Notes that the user chose models, or takes the note away, beside the settings file the tests write the map in, as runtime
  * does when an interface stores a choice or that there is none.
@@ -967,7 +973,7 @@ describe("what the proxy sends upstream", () => {
     expect(probe.asks).toBe(1);
   }, RUN_BOUND);
 
-  it("is told of in the log once another provider comes to serve an unmapped model", async () => {
+  it("stays with the provider that served it until the user switches that one off, whose going the log tells once", async () => {
     const port = await freePort();
     const model = "plain-large";
     const run = await started([proxyInstall(port, chosenElsewhere("alpha", "none")), providerInstall("alpha", "plain", { model, firstAskModel: "plain-small" }), providerInstall("beta", "plain", { model })]);
@@ -976,12 +982,16 @@ describe("what the proxy sends upstream", () => {
     const first = await ask();
     end(run, "beta");
     await waited(3_100);
+    const held = await ask();
+    disable(run.home, "beta");
     const later = [await ask(), await ask()];
     await run.host.stop();
 
     expect(first.body).toContain("served by beta");
+    expect(held.status).toBe(503);
+    expect(JSON.parse(held.body).error.message).toContain(`it served ${model} last, so nothing was sent to alpha, which offers it too: pick alpha:${model} with /model, or `);
     for (const answer of later) expect(answer.body).toContain("served by alpha");
-    expect(loggedIn(run.home).split(`alpha served ${model}, which beta served before`).length - 1).toBe(1);
+    expect(loggedIn(run.home).split(`alpha serves ${model}, which beta served before`).length - 1).toBe(1);
   }, RUN_BOUND);
 
   it("is no model another provider offers while the one it is mapped to has not answered", async () => {
@@ -1861,6 +1871,53 @@ describe("a model that two providers offer", () => {
     expectRefused(await sent(port, { path: "/v1/messages", body: asking(model) }), `pick alpha:${model} with /model, or try again shortly`);
     expect((await sent(port, { path: "/v1/messages/count_tokens", body: asking(model) })).status).toBe(200);
     expect(served(await sent(port, { path: "/v1/messages", body: asking(`alpha:${model}`) }))).toBe("served by alpha");
+  }, RUN_BOUND);
+});
+
+describe("a model asked for by its own id, which another provider comes to offer", () => {
+  const model = "plain-large";
+  const CHANGED = `forebay: The provider of a model changed: alpha answers ${model} now, which beta answered before.`;
+  const UNSURE = `forebay: Another provider may offer this model too, as one has not said which it serves: alpha answers ${model}, and asking for alpha:${model} keeps it there.`;
+  const ask = (port: number, window: string, agent = WINDOW["user-agent"], id = model): Promise<Answer> =>
+    sent(port, { path: "/v1/messages", headers: { ...WINDOW, "user-agent": agent, "x-claude-code-session-id": window }, body: JSON.stringify({ ...JSON.parse(TALK), model: id }) });
+  const told = ({ status, body }: Answer): string =>
+    [/streamed by (\w+)/.exec(body)?.[1] ?? `${status} ${body}`, ...(body.includes(CHANGED) ? ["changed"] : []), ...(body.includes(UNSURE) ? ["unsure"] : [])].join(", ");
+
+  /** Beta alone offered it and answered, then the front door starts again, by when alpha offers it too. */
+  const restarted = async (changeBeta: (home: Home) => void): Promise<{ port: number; run: Running }> => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "stream", { model: "plain-small" }), providerInstall("beta", "stream", { model })]);
+    expect(told(await ask(port, "one"))).toBe("beta");
+    setIn(run.home, "alpha", { model });
+    changeBeta(run.home);
+    await replaced(run);
+    return { port, run: running.find(({ home }) => home === run.home)! };
+  };
+
+  it("is sent to nobody after a restart while the one that served it has not answered", async () => {
+    const { port, run } = await restarted((home) => setIn(home, "beta", { modelsHeld: "on" }));
+
+    const held = await ask(port, "one");
+
+    expect(held.status).toBe(503);
+    expect(JSON.parse(held.body).error.message).toBe(`the provider beta has not answered yet which models it serves, and it served ${model} last, so nothing was sent to alpha, which offers it too: pick alpha:${model} with /model, or try again shortly, or switch beta off in the interface, which claude-code-loader opens`);
+    expect(told(await ask(port, "one", undefined, `alpha:${model}`))).toBe("alpha");
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledModels).toEqual([model]);
+  }, RUN_BOUND);
+
+  it("goes to the other one after a restart once the user switched the first off, which every window is told once before the answer", async () => {
+    const { port } = await restarted((home) => disable(home, "beta"));
+
+    expect(told(await ask(port, "one", "claude-cli/2.1.355 (external, sdk-cli)"))).toBe("alpha");
+    expect([told(await ask(port, "one")), told(await ask(port, "one")), told(await ask(port, "two"))]).toEqual(["alpha, changed", "alpha", "alpha, changed"]);
+  }, RUN_BOUND);
+
+  it("is told once in every window to have an answer of one provider while another failed to say what it offers", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port), providerInstall("alpha", "stream", { model }), providerInstall("beta", "models-refused")]);
+
+    expect([told(await ask(port, "one")), told(await ask(port, "one")), told(await ask(port, "two"))]).toEqual(["alpha, unsure", "alpha", "alpha, unsure"]);
+    expect(told(await ask(port, "three", undefined, `alpha:${model}`))).toBe("alpha");
   }, RUN_BOUND);
 });
 
