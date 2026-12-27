@@ -59,6 +59,7 @@ capability by id through its context, and reads its settings and writes its log 
 - `src/relay.ts`: a provider's stream through `anthropic.stream_encode`, one encoder per provider, and the error event
   C names when it fails after bytes went out; the stream is freed through the provider's `release_stream` when it
   offers one, a client going away included.
+- `src/meant-for.ts`: the header that names the address a window was started for, and whether a request may go to `upstream`.
 - `src/pass-through.ts`: the bytes `anthropic.own_service_body` answers, `routing.pass_through` and `reply_headers`, and `routing.failure` for an unreachable upstream.
 - `src/own-service.ts`: a model set to the user's own login. It hands a good
   answer on as it comes, and holds a failed one back, its body unread, until C says who answers instead.
@@ -175,6 +176,13 @@ stays open, and says nothing. The log says the first one that is refused and at 
 what they asked for, and each window is told once, before the next answer of a provider. A window left over from a session
 that ended is no such program: `spisor.session` tells the last eight secrets too, and one of them gets a 503 that says to close it
 and start again. A 403 would have Claude Code take the user's own login for refused.
+
+**A request goes upstream only where its window was started to send it.** `upstream` is read when the proxy starts, and the
+launch that let the user's own login through may have read another one since. So a launch has Claude Code send the address it
+went by in `x-claude-code-proxy-upstream`. The proxy takes the header off as the request comes, so no log and no service sees
+it, and compares it with its own `upstream` right before it would send the request there. When they differ, or a request carries a login of the user's own
+and no such header, nothing is sent: it is a 503 with `x-should-retry: false` that says to close every window and start again. A request with the
+placeholder needs no header, and one a provider serves is not asked for it.
 
 What this does not keep out: a program with the user's own rights, which can read the secret and the keys as well, and one
 that Claude Code starts, which inherits its variables. Claude Code shows the address in `/status`, and writes it to its debug
