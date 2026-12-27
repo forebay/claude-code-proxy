@@ -1,5 +1,7 @@
 import { createServer, type Server } from "node:http";
+import { join } from "node:path";
 import type { PluginContext } from "@weivel/typescript/context";
+import type { Paths } from "@weivel/typescript/standard";
 import { Catalog } from "./catalog.js";
 import { messageOf } from "./error-message.js";
 import { OwnMemory } from "./own-memory.js";
@@ -9,6 +11,9 @@ import { Strangers } from "./strangers.js";
 import { modelMapReader, readSettings, type ProxySettings } from "./settings.js";
 
 const CONNECTOR_CAPABILITY = "forebay.connector";
+
+/** The file of the plugin's own in which C keeps who served a model. */
+const SERVED_FILE = "served.json";
 
 interface Running {
   readonly server: Server;
@@ -98,7 +103,7 @@ async function listening(routing: Routing, settings: ProxySettings, server: Serv
 async function planOf(session: Session, catalog: Catalog): Promise<SessionPlan> {
   try {
     const { plugins } = await session.providers_of({ argument: { service: CONNECTOR_CAPABILITY } });
-    return { providers: plugins.map(({ id, is_serving, is_awaited, is_next_session, is_switched_off, reason }) => ({ id: catalog.providerOf(id), is_serving, is_awaited, is_next_session, is_switched_off, reason })) };
+    return { providers: plugins.map(({ id, is_serving, is_awaited, is_next_session, is_switched_off, reason }) => ({ id: catalog.providerOf(id), is_serving, is_awaited, is_next_session, is_switched_off, is_unwanted: catalog.isUnwanted(id) ? 1 : 0, reason })) };
   } catch (error) {
     const { detail, fix } = error as { detail?: string | null; fix?: string | null };
     return { providers: [], unknown: detail ?? messageOf(error), ...(fix ? { unknown_fix: fix } : {}) };
@@ -126,6 +131,7 @@ async function started(context: PluginContext): Promise<Running> {
   const session = required<Session>(context, "spisor.session");
   const enums = enumsOf(context, { routing, anthropic, log });
   const settings = await readSettings(required<Config>(context, "weivel.config"));
+  const servedFile = join(await required<Paths>(context, "weivel.paths").plugin(), SERVED_FILE);
   const connectorType = context.capability<Connector>(CONNECTOR_CAPABILITY);
   const writeLog = logWriter(log, enums);
   const warn = (message: string): void => writeLog([{ level: enums.routing.forebay_log_level.FOREBAY_LOG_WARN, message }]);
@@ -135,7 +141,7 @@ async function started(context: PluginContext): Promise<Running> {
   const catalog = await Catalog.opened({ providers, pluginOf, routing, enums: enums.routing, profile: settings.profile, settings: settings.record, modelMap: modelMapReader(session, settings, warn), switchedOff: switchedOffReader(session, warn), writeLog, now: steadyNow });
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(connectorType, () => catalog.noticed());
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedBy: new Map(), ownMemory: new OwnMemory(), sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedFile, ownMemory: new OwnMemory(), sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
   const server = createServer((incoming, response) => void serve(proxy, incoming, response));
   try {
     await refusalAsError(proxy.entry());

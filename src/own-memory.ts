@@ -1,3 +1,4 @@
+import { Answerers } from "./answerers.js";
 import { createHmac, randomBytes } from "node:crypto";
 import type { Pair } from "./services.js";
 
@@ -38,6 +39,8 @@ export class OwnMemory {
 
   /** The windows told that they were opened without the login the user chose. */
   readonly #toldOfNoLogin = new Set<string | undefined>();
+
+  readonly answerers = new Answerers();
 
   /** What the login in `credentials` is told apart by. */
   loginOf(credentials: readonly Pair[]): string {
