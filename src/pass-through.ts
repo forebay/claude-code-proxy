@@ -25,18 +25,23 @@ function sentTo(target: string, method: string, headers: readonly Pair[], body: 
   });
 }
 
-/** Sends the request upstream with `body`, to the target and with the headers C answers, answering once its reply begins. */
+/**
+ * Sends the request upstream with `body`, to the target and with the headers C answers, answering once its reply begins. What of the
+ * conversation is no word of that service's models, as a line the user was told, is left out.
+ */
 export async function sent(through: PassThrough, request: IncomingMessage, body: Uint8Array, signal: AbortSignal): Promise<Sent> {
+  const own = await through.anthropic.own_service_body({ argument: { bytes: body } });
+  const bytes = own.is_cut === 1 ? own.bytes : body;
   const argument = {
     upstream: through.upstream,
     url: request.url!,
     headers: pairsOf(request.headers),
-    body_length: body.length,
+    body_length: bytes.length,
     placeholder_authorization: through.placeholderAuthorization,
     placeholder_key_headers: through.keyHeaders,
   };
   const routed = await through.routing.pass_through({ argument });
-  return sentTo(routed.target, request.method!, routed.headers, body, signal);
+  return sentTo(routed.target, request.method!, routed.headers, bytes, signal);
 }
 
 export function unreachable(through: PassThrough, error: Error): Promise<FailureAnswer> {
@@ -61,7 +66,7 @@ export async function handedOn(through: PassThrough, upstream: IncomingMessage, 
   });
 }
 
-/** Sends the request upstream undecoded, and its answer back as it came. */
+/** Sends the request upstream, and its answer back as it came. */
 export async function passThrough(through: PassThrough, request: IncomingMessage, body: Buffer, response: ServerResponse, signal: AbortSignal): Promise<void> {
   const answered = await sent(through, request, body, signal);
   if (signal.aborted) return;

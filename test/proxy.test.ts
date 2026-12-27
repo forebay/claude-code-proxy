@@ -710,6 +710,19 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     expect(upstream.received[0]).toMatchObject({ method: "POST", url: "/v1/messages", body: MESSAGES });
   }, RUN_BOUND);
 
+  it("with no provider installed, sends a conversation upstream without the lines the user was told in it", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, NOTHING_CHOSEN)]);
+    const line = { type: "text", text: "forebay: The provider of a model changed: Acme Inc. answers Big. Model now, which beta answered before. Put the model in a slot of the model map to keep it at one.\n\n" };
+    const said = { type: "text", text: "hello" };
+    const talk = (content: unknown[]): string => JSON.stringify({ ...JSON.parse(MESSAGES), messages: [{ role: "user", content: "hi" }, { role: "assistant", content }, { role: "user", content: "go on" }] });
+
+    const answer = await sent(port, { path: "/v1/messages", body: talk([line, said]) });
+
+    expect(answer.status, answer.body).toBe(200);
+    expect(upstream.received[0]?.body).toBe(talk([said]));
+  }, RUN_BOUND);
+
   it("with no provider installed, sends a messages request upstream without a placeholder x-api-key", async () => {
     const port = await freePort();
     await started([proxyInstall(port, NOTHING_CHOSEN)]);
@@ -1877,7 +1890,7 @@ describe("a model that two providers offer", () => {
 describe("a model asked for by its own id, which another provider comes to offer", () => {
   const model = "plain-large";
   const CHANGED = `forebay: The provider of a model changed: alpha answers ${model} now, which beta answered before.`;
-  const UNSURE = `forebay: Another provider may offer this model too, as one has not said which it serves: alpha answers ${model}, and asking for alpha:${model} keeps it there.`;
+  const UNSURE = `forebay: Another provider may offer this model too: alpha answers ${model}, and asking for alpha:${model} keeps it there. One provider has not said which models it serves.`;
   const ask = (port: number, window: string, agent = WINDOW["user-agent"], id = model): Promise<Answer> =>
     sent(port, { path: "/v1/messages", headers: { ...WINDOW, "user-agent": agent, "x-claude-code-session-id": window }, body: JSON.stringify({ ...JSON.parse(TALK), model: id }) });
   const told = ({ status, body }: Answer): string =>
@@ -1903,6 +1916,13 @@ describe("a model asked for by its own id, which another provider comes to offer
     expect(JSON.parse(held.body).error.message).toBe(`the provider beta has not answered yet which models it serves, and it served ${model} last, so nothing was sent to alpha, which offers it too: pick alpha:${model} with /model, or try again shortly, or switch beta off in the interface, which claude-code-loader opens`);
     expect(told(await ask(port, "one", undefined, `alpha:${model}`))).toBe("alpha");
     expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledModels).toEqual([model]);
+  }, RUN_BOUND);
+
+  it("stays with the one that served it while both run, though it is listed for each by its full id", async () => {
+    const { port, run } = await restarted(() => undefined);
+
+    expect([told(await ask(port, "one")), told(await ask(port, "two"))]).toEqual(["beta", "beta"]);
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledModels).toEqual([]);
   }, RUN_BOUND);
 
   it("goes to the other one after a restart once the user switched the first off, which every window is told once before the answer", async () => {

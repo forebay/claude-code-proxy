@@ -59,9 +59,9 @@ capability by id through its context, and reads its settings and writes its log 
 - `src/relay.ts`: a provider's stream through `anthropic.stream_encode`, one encoder per provider, and the error event
   C names when it fails after bytes went out; the stream is freed through the provider's `release_stream` when it
   offers one, a client going away included.
-- `src/pass-through.ts`: `routing.pass_through` and `reply_headers`, and `routing.failure` for an unreachable upstream.
-- `src/own-service.ts`: a model set to the user's own login. It sends the bytes `anthropic.own_service_body` answers, hands a
-  good answer on as it comes, and holds a failed one back, its body unread, until C says who answers instead.
+- `src/pass-through.ts`: the bytes `anthropic.own_service_body` answers, `routing.pass_through` and `reply_headers`, and `routing.failure` for an unreachable upstream.
+- `src/own-service.ts`: a model set to the user's own login. It hands a good
+  answer on as it comes, and holds a failed one back, its body unread, until C says who answers instead.
 - `src/catalog.ts`: the providers' models, kept by forebay-library's catalog object, which holds the rounds and the
   models; it reports each event through `routing.catalog_event`, performs the asks and sets the timers C names, parks
   each request that waits on the round C names, and reads the entries through `routing.catalog_read`. A listing waits for
@@ -134,9 +134,10 @@ to Claude Code's screen and the log alone, never upstream.
 **A model that two providers offer is listed for each, as `<provider>:<model>`**, and one that a single provider offers by
 its own id, unless that id begins with a provider's name and a colon. The full id always means that provider: once that one
 is gone it is refused, or goes on to what the user put behind that very model in a slot, which may be another provider's. A
-prompt for the plain id of a model two offer goes by the user's slot that holds it; with none, or with two slots that hold it
-at different providers, it is refused, naming the ids to pick from. While a provider may still answer that it offers the
-model too, a plain id no slot holds waits for one round and is then refused, naming the full id that is sure; past a provider
+prompt for the plain id of a model two offer goes by the user's slot that holds it; with none, to the running one of them that
+served it last. With no such record, or with two slots that hold it at different providers, it is refused, naming the ids to pick from. While a provider may still answer that it offers the
+model too, a plain id no slot holds waits for one round and is then refused, naming the full id that is sure, unless the one that offers it
+served it last; past a provider
 that failed or is silent it is served, which the log and a line before the answer say.
 
 **A plain id stays with the provider that served it**, also after a restart: which one that was stands in `served.json` in the
@@ -145,7 +146,9 @@ too, rather than sent to somebody the user did not choose. Once the user switche
 no more, the other one serves, which the log says once (`alpha serves ..., which beta served before`) and a line before the answer.
 
 **The line stands before the first answer of each window**, once for each model and provider, in answers a user reads in a
-window alone. It is taken off what is sent later, so no model reads it.
+window alone. It is taken off what this proxy sends later, to a provider, to the user's own login and upstream, so no model behind it
+reads it. A conversation that goes on past the proxy keeps the line, and Claude reads it there: one that a plain `claude`, started
+without the loader, resumes. The conversations inside a batch are sent as they came too. A block of the assistant that is exactly such a line is taken off too, whoever wrote it.
 
 ## Who may use the proxy
 
