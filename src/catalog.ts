@@ -1,5 +1,5 @@
 import { messageOf } from "./error-message.js";
-import type { CatalogEventAnswer, CatalogEventArgument, CatalogModel, CatalogProvider, CatalogTimer, Handle, LogLine, Connector, Routing, RoutingEnums, RoutingProfile, Slot, Pair } from "./services.js";
+import type { CatalogEventAnswer, CatalogEventArgument, CatalogModel, CatalogProvider, CatalogReadAnswer, CatalogTimer, Handle, LogLine, Connector, ModelSource, Routing, RoutingEnums, RoutingProfile, Slot, Pair } from "./services.js";
 import type { Choice } from "./settings.js";
 
 /** What routing reads of the providers as the catalog stands. */
@@ -9,6 +9,8 @@ export interface Snapshot {
   readonly slots: readonly Slot[];
   /** The models as a listing tells them. */
   readonly listed: readonly CatalogModel[];
+  /** Whose model each listed one is, in that order. */
+  readonly sources: readonly ModelSource[];
 }
 
 export interface CatalogOptions {
@@ -49,23 +51,21 @@ function timerKey(kind: number, round: number): string {
   return `${kind}:${round}`;
 }
 
-/** Each model as the first provider that offers it stated it, by its id, as C's entries take the first. */
-function statedModels(providers: readonly CatalogProvider[]): Map<string, CatalogModel> {
-  const stated = new Map<string, CatalogModel>();
-  for (const model of providers.flatMap(({ models }) => models ?? [])) if (!stated.has(model.id)) stated.set(model.id, model);
-  return stated;
+/** The model as its provider stated it: of two plugins that go by the name, the first that offers it, as C's entries take it. */
+function statedModel(providers: readonly CatalogProvider[], source: ModelSource): CatalogModel | undefined {
+  const named = providers.filter(({ provider }) => provider === source.provider);
+  return named.flatMap(({ models }) => models ?? []).find(({ id }) => id === source.model);
 }
 
 /**
  * C's entries as a listing tells them, a size nobody stated left out. C fills an unstated window with the setting, 0
  * unless the user set one, and an unstated output limit with the number a request is sent with, which is no model's own.
  */
-function listedModels(entries: readonly CatalogModel[], providers: readonly CatalogProvider[]): CatalogModel[] {
-  const stated = statedModels(providers);
-  return entries.map((entry) => ({
+function listedModels({ entries, entry_sources, providers }: CatalogReadAnswer): CatalogModel[] {
+  return entries.map((entry, index) => ({
     ...entry,
     has_context: Number(entry.context) > 0 ? 1 : 0,
-    has_output: stated.get(entry.id)?.has_output === 1 ? 1 : 0,
+    has_output: statedModel(providers, entry_sources[index]!)?.has_output === 1 ? 1 : 0,
   }));
 }
 
@@ -236,7 +236,7 @@ export class Catalog {
       const { provider: name, models } = read.providers[index]!;
       if (plugin !== undefined) this.#offers.set(plugin, { name, models: new Set((models ?? []).map(({ id }) => id)) });
     });
-    return { names: read.providers.map(({ provider }) => provider), catalog: read.providers, slots: read.slots, listed: listedModels(read.entries, read.providers) };
+    return { names: read.providers.map(({ provider }) => provider), catalog: read.providers, slots: read.slots, listed: listedModels(read), sources: read.entry_sources };
   }
 
   async #requested(kind: number): Promise<void> {
