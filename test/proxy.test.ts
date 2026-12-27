@@ -8,6 +8,7 @@ import { startHost, type RunningHost } from "@weivel/typescript/program";
 import { freePort } from "@weivel/typescript/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { abandonedAfterFirstBytes, askedWith, pending, sent, type Answer } from "./fixtures/client.js";
+import { heldAlone } from "./fixtures/held-file.js";
 import { bundled, homeWith, HOST_ID, LANGUAGE, REPOSITORY, type Home, type Install } from "./fixtures/home.js";
 import { fakeUpstream, type Upstream } from "./fixtures/upstream.js";
 
@@ -2473,5 +2474,75 @@ describe("the limits the service tells of the user's own login", () => {
     await waited(500);
     await run.host.stop();
     expect(loggedIn(run.home).split("so what a reply told was not kept in it").length - 1).toBe(1);
+  }, RUN_BOUND);
+
+  /** Sends `count` requests in waves of `size`, half to the own login and half to the provider, and answers how each went. */
+  async function inWaves(port: number, count: number, size: number, pause: number): Promise<{ statuses: Set<number>; slowest: number }> {
+    const asked: Promise<{ status: number; took: number }>[] = [];
+    while (asked.length < count) {
+      for (let each = 0; each < size; each++) {
+        const begun = performance.now();
+        const what = each % 2 === 0 ? { path: "/v1/messages", headers: LOGIN, body: OWN_BODY } : { path: "/v1/messages", headers: LOGIN, body: MESSAGES };
+        asked.push(sent(port, what).then(({ status }) => ({ status, took: performance.now() - begun })));
+      }
+      await waited(pause);
+    }
+    const answers = await Promise.all(asked);
+    return { statuses: new Set(answers.map(({ status }) => status)), slowest: Math.max(...answers.map(({ took }) => took)) };
+  }
+
+  /** The proxy with the one model at the own login and the other at a provider, and an answer of the login kept. */
+  async function bothChosen(): Promise<{ port: number; run: Running }> {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN], sonnet: [ALPHA] })), providerInstall("alpha", "plain")]);
+    let count = 0;
+    upstream.answersWith((response) => {
+      response.writeHead(200, { "content-type": "application/json", [`${LIMIT}7d-utilization`]: String((count += 1)) });
+      response.end("{}");
+    });
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })).status).toBe(200);
+    await vi.waitFor(() => expect(limitsIn(run.home)).toEqual({ "7d-utilization": "1" }), { timeout: 5000 });
+    return { port, run };
+  }
+
+  it.runIf(process.platform === "win32")("hold up no request, of the own login or a provider's, while another program holds the file", async () => {
+    const { port, run } = await bothChosen();
+    const before = await inWaves(port, 40, 2, 100);
+    const release = heldAlone(limitsFileOf(run.home));
+    const meanwhile = await inWaves(port, 40, 2, 100).finally(release);
+    expect([...before.statuses, ...meanwhile.statuses]).toEqual([200, 200]);
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    await vi.waitFor(() => expect(limitsIn(run.home)).toEqual({ "7d-utilization": String(upstream.received.length) }), { timeout: 10_000 });
+    expect(meanwhile.slowest, `${before.slowest} ms before`).toBeLessThan(before.slowest + 250);
+  }, RUN_BOUND);
+
+  it.runIf(process.platform === "win32")("fail none of many requests while another program holds the file, and are kept again after", async () => {
+    const { port, run } = await bothChosen();
+    const release = heldAlone(limitsFileOf(run.home));
+    const { statuses } = await inWaves(port, 600, 60, 100).finally(release);
+    expect([...statuses]).toEqual([200]);
+    const latest = String(upstream.received.length + 1);
+    await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY });
+    await vi.waitFor(() => expect(limitsIn(run.home)).toEqual({ "7d-utilization": latest }), { timeout: 10_000 });
+  }, RUN_BOUND);
+
+  it("of many answers at once end at the newest, and nobody is told that another program holds the file", async () => {
+    const { port, run } = await bothChosen();
+    const { statuses } = await inWaves(port, 300, 60, 50);
+    expect([...statuses]).toEqual([200]);
+    await vi.waitFor(() => expect(limitsIn(run.home)).toEqual({ "7d-utilization": String(upstream.received.length) }), { timeout: 5000 });
+    await run.host.stop();
+    expect(loggedIn(run.home)).not.toContain("was not kept in it");
+  }, RUN_BOUND);
+
+  it("are kept under no name that carries a credential, and the log names it with its setting", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, { ...chained({ opus: [OWN_LOGIN] }), limitHeaders: [`${LIMIT}7d-reset`, "X-Api-Key"] })]);
+    toldWith({ "7d-reset": "1700000200" });
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: OWN_BODY })).status).toBe(200);
+    await waited(500);
+    expect(limitsIn(run.home)).toEqual({});
+    await run.host.stop();
+    expect(loggedIn(run.home)).toContain("the setting limitHeaders is refused, so no limit of your login is kept: the header X-Api-Key carries a credential");
   }, RUN_BOUND);
 });

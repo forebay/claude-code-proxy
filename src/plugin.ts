@@ -23,6 +23,7 @@ interface Running {
   readonly catalog: Catalog;
   readonly unwatch: () => void;
   readonly strangers: Strangers;
+  readonly limitsRecord: LimitsRecord;
 }
 
 /**
@@ -157,7 +158,7 @@ async function started(context: PluginContext): Promise<Running> {
     await catalog.release();
     throw error;
   }
-  return { server, catalog, unwatch, strangers: proxy.strangers };
+  return { server, catalog, unwatch, strangers: proxy.strangers, limitsRecord };
 }
 
 async function stopped(stopping: Running): Promise<void> {
@@ -168,6 +169,7 @@ async function stopped(stopping: Running): Promise<void> {
     stopping.server.close(() => resolve());
     stopping.server.closeAllConnections();
   });
+  await stopping.limitsRecord.ended();
 }
 
 function proxyPlugin(): { activate(context: PluginContext): Promise<void>; deactivate(): Promise<void> } {

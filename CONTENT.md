@@ -69,7 +69,9 @@ capability by id through its context, and reads its settings and writes its log 
   An answer refused on its way into C, or by it, counts as failed, so the provider is asked again after the usual pause.
   It reports a provider that joins or leaves at once, so one that comes and goes between two requests counts too.
 - `src/limits-record.ts`: hands `routing.keep_headers` the headers of each answer of the own service, beside the answer's way to
-  Claude Code, which never waits for it.
+  Claude Code, which never waits for it. One call runs at a time and only the newest answer waits for its turn, with what only a
+  skipped answer of the same login carried: every call takes one of the few workers that each request needs too, for seconds
+  while another program holds the file.
 - `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`.
 - `src/zone.ts`: the machine's zone offset and short name at an instant, from `Intl`, which C names a reset in.
 
@@ -213,7 +215,8 @@ came and the answer comes back as it came, compressed ones and streams included;
   drawn at each start, so nothing of the login is kept. A limit on counting tokens holds no message back.
 - **What an answer tells of the login's limits is kept for the interface** in `limits.json` in the plugin's own folder, read with
   `routing.kept_headers`: the headers `limitHeaders` names and no other, of answers nobody was handed too. No request is ever made for them.
-  By default these are the shares used and the resets of the 5 hour and the 7 day window, and the limits of single models. No documentation
+  A name that carries a credential is refused, and so is `anthropic-organization-id`, which tells whose login it is; nothing is kept
+  until it is taken out, which the log says. By default these are the shares used and the resets of the 5 hour and the 7 day window, and the limits of single models. No documentation
   of the API names these headers; the 5 hour ones came in no answer to the login tried on 2026-12-25 and are kept if they come, since
   Claude Code documents both windows, each of which may be missing (`https://code.claude.com/docs/en/statusline`). The file names no
   login: it holds those of the one that answered last, and another login's replace them, a renewed one's included.
