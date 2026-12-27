@@ -217,7 +217,11 @@ came and the answer comes back as it came, compressed ones and streams included;
 - Without a login, that is with the placeholder or none, such a model is a 503 that says to sign in, unless another target runs.
 - **One change is made to a request**: thinking another provider wrote is cut out, since Anthropic answers a thinking block it did
   not sign with a 400 (read on 2026-12-23 under `https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting`).
-  A provider's thinking therefore reaches Claude Code with a marked signature, and Anthropic's own never reaches a provider.
+  A provider's thinking therefore reaches Claude Code with a marked signature (`forebay:`, alone where the provider signed
+  nothing), and Anthropic's own never reaches a provider. A provider gets the thinking back without the mark, and what it did not
+  sign with an empty signature. The same is cut from what goes upstream in a session without a provider. Thinking without the mark
+  goes as it came, as an `upstream` may be a service whose models sign nothing; a block of a provider's that broke off before it
+  ended, unsigned, is such a one too.
   A batch is not looked into, so marked thinking in one reaches the service, which refuses it. Claude Code sends no batches.
 - Of an answer with several `set-cookie` headers one is handed on, and a header of the request with letters outside ASCII
   arrives encoded twice. Claude Code sends and reads neither.

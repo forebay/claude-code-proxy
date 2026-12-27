@@ -50,6 +50,8 @@ interface Probe {
   /** The models its accounts were asked for. */
   readonly listedFor: string[];
   readonly handledModels: string[];
+  /** The conversation the last call carried, as JSON. */
+  lastMessages?: string;
   /** The names of the client's headers each call was handed, in lower case. */
   readonly handledHeaders: string[][];
 }
@@ -100,6 +102,21 @@ function streamed(model: string, text: string): object[] {
   ];
 }
 
+/** An answer that thinks without a signature, as of a model that signs nothing. */
+function thought(model: string, text: string): object[] {
+  const [start, , , , ...end] = streamed(model, text);
+  return [
+    start!,
+    { kind: 2, index: 0, block_kind: 5 },
+    { kind: 4, index: 0, text: "let me see" },
+    { kind: 7, index: 0 },
+    { kind: 2, index: 1, block_kind: 1 },
+    { kind: 3, index: 1, text },
+    { kind: 7, index: 1 },
+    ...end,
+  ];
+}
+
 function stream(events: object[], failure: string | undefined, more: Partial<Stream> = {}): object {
   return { kind: STREAM, stream: { token: 0n, hangs: false, eventMilliseconds: 0, events, failure, hangMilliseconds: 0, reading: false, ...more } satisfies Stream };
 }
@@ -133,6 +150,11 @@ function handled(mode: string, name: string, request: { model: string }, token: 
   }
   if (mode === "refuses-the-region") return { kind: FAILURE, failure: { status: 403, headers: [], body: '{"error":{"message":"not in your region"}}' } };
   if (/^\d{3}$/.test(mode)) return { kind: FAILURE, failure: { status: Number(mode), headers: [], body: `{"failed":"${name}"}` } };
+  if (mode === "thinks") {
+    const content = [{ kind: 5, text: "let me see" }, { kind: 1, text: `served by ${name}` }];
+    return { kind: RESPONSE, response: { id: "msg_test", model: request.model, stop_reason: "end_turn", content } };
+  }
+  if (mode === "thinks-in-a-stream") return stream(thought(request.model, `streamed by ${name}`), undefined);
   if (mode === "stream") return stream(streamed(request.model, `streamed by ${name}`), undefined);
   if (mode === "unknown-block") return stream([{ kind: 2, index: 0, block_kind: 99 }], undefined);
   if (mode === "unknown-answer") return { ...stream([], undefined), kind: 99 };
@@ -234,6 +256,7 @@ export default {
         probe.handledAccounts.push(account ?? null);
         probe.handledTokens.push(token);
         probe.handledModels.push(request.model);
+        probe.lastMessages = JSON.stringify((request as { readonly messages?: unknown }).messages, (_key, member: unknown) => (typeof member === "bigint" ? Number(member) : member));
         probe.handledMaxTokens.push(request.has_max_tokens === 1 ? request.max_tokens ?? null : null);
         if (offered !== undefined && !offered.includes(request.model)) return handled("410", name, request, token);
         if (accounts.length > 0) {
