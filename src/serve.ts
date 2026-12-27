@@ -78,11 +78,11 @@ function isWithdrawn(catalog: Snapshot["catalog"], name: string | null, id: stri
  * The model C's routing would answer a request for `id` with, as a listing tells it; undefined when none would, or the
  * application's own service, whose models are not known here.
  */
-async function answeringModel(proxy: Proxy, { slots, catalog, listed }: Snapshot, id: string): Promise<CatalogModel | undefined> {
+async function answeringModel(proxy: Proxy, { slots, catalog, listed, sources }: Snapshot, id: string): Promise<CatalogModel | undefined> {
   const { chain } = await proxy.routing.resolve({ argument: { profile: proxy.settings.profile, slots, providers: catalog, requested_model: id } });
   const first = chain.find(({ provider, model }) => model === null || !isWithdrawn(catalog, provider, model));
   if (first === undefined || first.model === null) return undefined;
-  return listed.find((model) => model.id === first.model) ?? { id: first.model, name: first.name! };
+  return listed[sources.findIndex(({ provider, model }) => provider === first.provider && model === first.model)] ?? { id: first.model, name: first.name! };
 }
 
 /**

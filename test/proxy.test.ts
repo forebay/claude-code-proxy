@@ -446,7 +446,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
 
   it("ends a stream that fails after bytes went out with an Anthropic error event", async () => {
     const port = await freePort();
-    await started([proxyInstall(port), providerInstall("alpha", "stream-fails"), providerInstall("beta", "plain")]);
+    await started([proxyInstall(port, chainOfBoth()), providerInstall("alpha", "stream-fails"), providerInstall("beta", "plain")]);
 
     const answer = await sent(port, { path: "/v1/messages", body: STREAMED_MESSAGES });
 
@@ -912,9 +912,9 @@ describe("what the proxy sends upstream", () => {
   }, RUN_BOUND);
 
   it.each([
-    ["only another model", CHOSEN_ELSEWHERE, MODEL],
+    ["only another model", CHOSEN_ELSEWHERE, `alpha:${MODEL}`],
     ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "claude-sonnet-4-5-20250929"],
-  ])("is no reason to wait for a provider that has not answered, with %s mapped", async (_what, settings, model) => {
+  ])("is no reason to wait for a provider that has not answered when it is known who is meant, with %s mapped", async (_what, settings, model) => {
     const port = await freePort();
     await started([proxyInstall(port, settings), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "other-model", modelsDelay: "1500" })]);
 
@@ -927,6 +927,25 @@ describe("what the proxy sends upstream", () => {
     expect(took).toBeLessThan(1_000);
     expect(other.body).toContain("served by beta");
     expect(Date.now() - begun).toBeGreaterThan(1_400);
+  }, RUN_BOUND);
+
+  it("has a slot nobody filled wait for a provider that has not answered before one stands in for it", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { modelsDelay: "2500" })]);
+
+    const begun = Date.now();
+    const served = await sent(port, { path: "/v1/messages", body: MESSAGES });
+
+    expect(served.body).toContain("served by alpha");
+    expect(Date.now() - begun).toBeGreaterThan(1_000);
+  }, RUN_BOUND);
+
+  it("waits for a provider that may offer the model too when neither the id nor the map says who is meant", async () => {
+    const port = await freePort();
+    const model = "plain-large";
+    await started([proxyInstall(port), providerInstall("alpha", "plain", { model }), providerInstall("beta", "plain", { model, modelsDelay: "1500" })]);
+
+    expectRefused(await sent(port, { path: "/v1/messages", body: asking(model) }), `pick alpha:${model} or beta:${model} with /model`);
   }, RUN_BOUND);
 
   it("is no reason to refuse a provider that takes five seconds to answer while requests keep coming", async () => {
@@ -947,14 +966,15 @@ describe("what the proxy sends upstream", () => {
     expect(probe.asks).toBe(1);
   }, RUN_BOUND);
 
-  it("is told of in the log once another of two providers of one unmapped model serves it", async () => {
+  it("is told of in the log once another provider comes to serve an unmapped model", async () => {
     const port = await freePort();
     const model = "plain-large";
-    const run = await started([proxyInstall(port, chosenElsewhere("alpha", "none")), providerInstall("alpha", "plain", { model, modelsDelay: "1500" }), providerInstall("beta", "plain", { model })]);
+    const run = await started([proxyInstall(port, chosenElsewhere("alpha", "none")), providerInstall("alpha", "plain", { model, firstAskModel: "plain-small" }), providerInstall("beta", "plain", { model })]);
     const ask = (): Promise<Answer> => sent(port, { path: "/v1/messages", body: asking(model) });
 
     const first = await ask();
-    await waited(2_000);
+    end(run, "beta");
+    await waited(3_100);
     const later = [await ask(), await ask()];
     await run.host.stop();
 
@@ -1802,6 +1822,34 @@ describe("a provider with several accounts", () => {
     const answers = await Promise.all([1, 2, 3, 4].map(() => sent(port, { path: "/v1/messages", body: MESSAGES })));
     expect(answers.map(served)).toEqual(Array.from({ length: 4 }, () => "served by alpha on two"));
     expect(accountsOf(run).handledAccounts.filter((account) => account === "two")).toHaveLength(4);
+  }, RUN_BOUND);
+});
+
+describe("a model that two providers offer", () => {
+  it("is listed for each with that one's own sizes, and answered by the one whose id is asked for", async () => {
+    const port = await freePort();
+    const sizes = [{ context: "1000000", output: "64000" }, { context: "200000", output: "8000" }];
+    await started([proxyInstall(port), providerInstall("alpha", "plain", sizes[0]), providerInstall("beta", "plain", sizes[1])]);
+    const lookedUp = async (id: string): Promise<unknown> => JSON.parse((await sent(port, { method: "GET", path: `/v1/models/${encodeURIComponent(id)}` })).body);
+
+    const listed = await sent(port, { method: "GET", path: "/v1/models" });
+
+    const alpha = expect.objectContaining({ id: `alpha:${MODEL}`, max_input_tokens: 1_000_000, max_tokens: 64_000 });
+    const beta = expect.objectContaining({ id: `beta:${MODEL}`, max_input_tokens: 200_000, max_tokens: 8_000 });
+    expect(JSON.parse(listed.body).data).toEqual([alpha, beta]);
+    expect([await lookedUp(`alpha:${MODEL}`), await lookedUp(`beta:${MODEL}`)]).toEqual([alpha, beta]);
+    for (const provider of ["beta", "alpha"]) expect(served(await sent(port, { path: "/v1/messages", body: asking(`${provider}:${MODEL}`) }))).toBe(`served by ${provider}`);
+  }, RUN_BOUND);
+
+  it("is refused by the id both give it, with the ids to pick from, and goes to neither", async () => {
+    const port = await freePort();
+    const model = "plain-large";
+    const run = await started([proxyInstall(port), providerInstall("alpha", "plain", { model }), providerInstall("beta", "plain", { model })]);
+
+    const answer = await sent(port, { path: "/v1/messages", body: asking(model) });
+
+    expectRefused(answer, `pick alpha:${model} or beta:${model} with /model`);
+    expect(["alpha", "beta"].flatMap((id) => run.host.service<CallProbe>(id, `${id}:probe`)!.handledModels)).toEqual([]);
   }, RUN_BOUND);
 });
 

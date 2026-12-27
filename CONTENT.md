@@ -131,9 +131,12 @@ since takes no conversation away from Anthropic in the
 middle of it, and joins the next session. The reason a provider is missing can hold paths and a plugin's own words, so it goes
 to Claude Code's screen and the log alone, never upstream.
 
-Of two providers that offer a model the user mapped to neither, the first in order serves it, but until it has answered
-which models it serves the other does. The log says once when a model moves (`alpha served ..., which beta served
-before`); a slot in the model map keeps it at one.
+**A model that two providers offer is listed for each, as `<provider>:<model>`**, and one that a single provider offers by
+its own id. The full id always means that provider: it is refused once that one is gone, never answered by another. A prompt
+for the plain id of a model two offer goes by the user's slot that holds it, and with none it is refused, naming the ids to
+pick from; while the providers are asked for their models, such a prompt waits for the round to close, since another may
+offer the model too. The log says once when a plain id moves to another provider (`alpha served ..., which beta served
+before`).
 
 ## Who may use the proxy
 
