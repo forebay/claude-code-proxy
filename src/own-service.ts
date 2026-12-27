@@ -112,8 +112,7 @@ export class OwnService {
    */
   async asked(): Promise<Report | undefined> {
     const { through, incoming, body, response, signal } = this.#request;
-    const own = await through.anthropic.own_service_body({ argument: { bytes: body } });
-    const answered = await sent(through, incoming, own.is_cut === 1 ? own.bytes : body, signal);
+    const answered = await sent(through, incoming, body, signal);
     if (signal.aborted) return undefined;
     if ("error" in answered) return { kind: through.enums.forebay_report_kind.FOREBAY_REPORT_THROWN, message: (await unreachable(through, answered.error)).message };
     if (answered.incoming.statusCode! >= FIRST_FAILED_STATUS) return this.#heldBack(answered.incoming);
