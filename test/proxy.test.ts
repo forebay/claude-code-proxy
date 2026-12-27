@@ -1214,6 +1214,53 @@ describe("what the proxy sends upstream", () => {
     expect(upstream.received.map(({ body }) => body)).toEqual(paths.map(() => MESSAGES));
   }, RUN_BOUND);
 
+  it.each([
+    ["of 0 bytes", "", { "content-length": "0" }],
+    ["of 1 byte", "x", { "content-length": "1" }],
+    ["of 3 MiB", "x".repeat(3 * 1024 * 1024), { "content-length": String(3 * 1024 * 1024) }],
+    ["of 3 MiB that came in chunks", "x".repeat(3 * 1024 * 1024), { "transfer-encoding": "chunked" }],
+  ] as [string, string, Record<string, string>][])("is a body %s with its own length and the login beside it", async (_size, body, framing) => {
+    const port = await freePort();
+    await started([proxyInstall(port, NOTHING_CHOSEN)]);
+    const login = { authorization: "Bearer the-users-own", cookie: "a=b; c=d", "x-api-key": "the-users-key" };
+
+    for (const method of ["POST", "DELETE"]) expect((await sent(port, { method, path: "/v1/messages", headers: { ...login, ...framing }, body })).status).toBe(200);
+
+    expect(upstream.received.map(({ body: arrived }) => arrived === body)).toEqual([true, true]);
+    for (const { headers } of upstream.received) {
+      expect(headers).toMatchObject({ ...login, "content-length": String(body.length), host: new URL(upstream.url).host });
+      expect(headers["transfer-encoding"]).toBeUndefined();
+    }
+  }, RUN_BOUND);
+
+  it("is no body of a GET or a HEAD, which goes without one", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, NOTHING_CHOSEN)]);
+
+    const framings: Record<string, string>[] = [{ "content-length": String(MESSAGES.length) }, { "transfer-encoding": "chunked" }];
+
+    for (const method of ["GET", "HEAD"]) {
+      for (const headers of framings) expect((await sent(port, { method, path: "/v1/models", headers, body: MESSAGES })).status).toBe(200);
+      expect((await sent(port, { method, path: "/v1/models" })).status).toBe(200);
+    }
+
+    expect(upstream.received.map(({ body }) => body)).toEqual(["", "", "", "", "", ""]);
+    for (const { headers } of upstream.received) expect([headers["content-length"], headers["transfer-encoding"]]).toEqual([undefined, undefined]);
+  }, RUN_BOUND);
+
+  it("names no login in the answer and the log when it cannot be reached", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, NOTHING_CHOSEN)]);
+    upstream.answersWith((response) => response.destroy());
+
+    const answer = await sent(port, { path: "/v1/messages", headers: { authorization: "Bearer the-users-own", cookie: "the-users-own", "x-api-key": "the-users-own" }, body: MESSAGES });
+
+    expect(upstream.received[0]?.headers).toMatchObject({ authorization: "Bearer the-users-own", cookie: "the-users-own", "x-api-key": "the-users-own" });
+    expect(answer.status).toBe(502);
+    await run.host.stop();
+    expect(JSON.stringify(answer) + loggedIn(run.home) + JSON.stringify(run.logged)).not.toContain("the-users-own");
+  }, RUN_BOUND);
+
   it("is what carries no prompt in every session", async () => {
     const port = await freePort();
     await started([proxyInstall(port, mapped({ sonnet: `alpha/${MODEL}` })), providerInstall("alpha", "plain")]);
