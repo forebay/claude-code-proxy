@@ -11,6 +11,14 @@ export interface Pair {
   readonly value: string;
 }
 
+/** Where a request goes and with what: `secret_headers` carry its credentials, and `sends_body` is 0 when its body is left out. */
+export interface Routed {
+  readonly target: string;
+  readonly headers: readonly Pair[];
+  readonly secret_headers: readonly Pair[];
+  readonly sends_body: number;
+}
+
 export interface Handle {
   release(): void;
 }
@@ -68,6 +76,8 @@ export interface Report {
   /** The provider's account the call was served on, a failure too. */
   readonly account?: string;
   readonly accounts?: readonly ProviderAccount[];
+  /** The plugin that was called, by which the session's plan knows it while it has not told its name. */
+  readonly plugin?: string;
 }
 
 /** One of a provider's accounts, which the proxy hands on from the provider to C as it came. */
@@ -86,6 +96,8 @@ export interface PlannedProvider {
   readonly is_awaited: number;
   readonly is_next_session: number;
   readonly is_switched_off: number;
+  /** 1 once the user's settings enable it no more, whatever became of it. */
+  readonly is_unwanted: number;
   readonly reason: string;
 }
 
@@ -126,12 +138,15 @@ export interface StepArgument {
   readonly report?: Report;
   /** A forebay_operation. */
   readonly operation: number;
-  /** The provider that last answered a request for the model in this session. */
-  readonly served_by?: string;
+  /** Who last answered each model asked for by an id of its own, as `servers_open` answered it. */
+  readonly servers?: Handle;
+  /** 1 once the host waited for that record as READ_SERVERS asks. */
+  readonly servers_awaited?: number;
   /** Left out until a step asks for it. */
   readonly session?: SessionPlan;
   readonly own_service: OwnServiceArgument;
   readonly pick_model: string;
+  readonly takes_model_id: number;
 }
 
 export interface StepAnswer {
@@ -240,27 +255,38 @@ export interface CatalogEventAnswer {
   readonly log: readonly LogLine[];
 }
 
+/** A model by its provider's name and the id that provider gives it, which an entry's id is only while no other offers it. */
+export interface ModelSource {
+  readonly provider: string;
+  readonly model: string;
+}
+
 export interface CatalogReadAnswer {
   readonly implementations: readonly string[];
   readonly providers: readonly CatalogProvider[];
   readonly slots: readonly Slot[];
   readonly entries: readonly CatalogModel[];
+  /** Whose model each entry is, in that order. */
+  readonly entry_sources: readonly ModelSource[];
 }
 
 export interface Routing {
   step(input: { argument: StepArgument }): Promise<StepAnswer>;
   resolve(input: { argument: { profile: RoutingProfile; slots: readonly Slot[]; providers: readonly CatalogProvider[]; requested_model: string } }): Promise<ResolveAnswer>;
   limits(input: Record<string, never>): Promise<LimitsAnswer>;
+  servers_open(input: Record<string, never>): Promise<Handle>;
+  /** Waits for the disk, away from the event loop. */
+  keep_servers(input: { argument: { servers: Handle; record_file: string; now: number } }): Promise<{ unkept: string | null; is_read: number }>;
   pass_through(input: {
     argument: {
       upstream: unknown;
       url: string;
       headers: readonly Pair[];
-      body_length: number;
+      method: string;
       placeholder_authorization: unknown;
       placeholder_key_headers: readonly string[];
     };
-  }): Promise<{ target: string; headers: readonly Pair[] }>;
+  }): Promise<Routed>;
   reply_headers(input: { argument: { headers: readonly Pair[]; rewritten: number } }): Promise<{ headers: readonly Pair[] }>;
   arrival(input: { argument: { path: string; headers: readonly Pair[]; port: number; secret: string; earlier_secrets: readonly string[] } }): Promise<ArrivalAnswer>;
   port(input: { argument: { value: unknown; interface_command: unknown; failure?: { in_use: number; detail: string } } }): Promise<{ port: number; address: string }>;
@@ -374,7 +400,7 @@ export interface SessionEntry {
 
 /** runtime's `session`, one of the plugin's scope. */
 export interface Session {
-  providers_of(input: { argument: { service: string } }): Promise<{ plugins: readonly PlannedProvider[] }>;
+  providers_of(input: { argument: { service: string } }): Promise<{ plugins: readonly Omit<PlannedProvider, "is_unwanted">[] }>;
   /** The plugins the user switched off, as the settings last said while `unread` says why they cannot be read. */
   switched_off(input: Record<string, never>): Promise<{ ids: readonly string[]; unread?: string | null }>;
   /** One of this plugin's settings as it stands, as JSON, neither member for one without a value; `unread` says why it cannot be told, `is_lost` 1 when what the user set is missing. */
@@ -393,8 +419,8 @@ export interface Log {
  */
 export const ROUTING_ENUM_NAMES = {
   forebay_arrival_kind: ["FOREBAY_ARRIVAL_HEALTH", "FOREBAY_ARRIVAL_REFUSE"],
-  forebay_notice_kind: ["FOREBAY_NOTICE_LOGIN_REFUSED", "FOREBAY_NOTICE_KEY_REFUSED", "FOREBAY_NOTICE_LOGIN_MISSING"],
-  forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION", "FOREBAY_STEP_CALL_OWN_SERVICE", "FOREBAY_STEP_ANSWER_OWN_SERVICE", "FOREBAY_STEP_LIST_ACCOUNTS", "FOREBAY_STEP_WAIT"],
+  forebay_notice_kind: ["FOREBAY_NOTICE_LOGIN_REFUSED", "FOREBAY_NOTICE_KEY_REFUSED", "FOREBAY_NOTICE_LOGIN_MISSING", "FOREBAY_NOTICE_PROVIDER_CHANGED", "FOREBAY_NOTICE_PROVIDER_UNSURE"],
+  forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION", "FOREBAY_STEP_CALL_OWN_SERVICE", "FOREBAY_STEP_ANSWER_OWN_SERVICE", "FOREBAY_STEP_LIST_ACCOUNTS", "FOREBAY_STEP_WAIT", "FOREBAY_STEP_READ_SERVERS"],
   forebay_operation: ["FOREBAY_OPERATION_MESSAGE", "FOREBAY_OPERATION_COUNT_TOKENS", "FOREBAY_OPERATION_OTHER_PROMPT", "FOREBAY_OPERATION_ANSWERED_HERE"],
   forebay_report_kind: ["FOREBAY_REPORT_RESPONSE", "FOREBAY_REPORT_STREAMED", "FOREBAY_REPORT_STREAM_FAILED", "FOREBAY_REPORT_THROWN", "FOREBAY_REPORT_FAILURE", "FOREBAY_REPORT_UNASKED", "FOREBAY_REPORT_ACCOUNTS", "FOREBAY_REPORT_WAITED"],
   forebay_reply_kind: ["FOREBAY_REPLY_PROVIDER_FAILURE", "FOREBAY_REPLY_RATE_LIMITED"],

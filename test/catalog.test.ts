@@ -20,7 +20,7 @@ function heldRouting(pending: Pending[], handleReleases: { count: number }): Rou
   return {
     catalog_open: async () => ({ catalog: { release: () => (handleReleases.count += 1) }, timers: [] }),
     catalog_event: () => new Promise<CatalogEventAnswer>((resolve) => pending.push({ resolve })),
-    catalog_read: async () => ({ implementations: [], providers: [], slots: [], entries: [] }),
+    catalog_read: async () => ({ implementations: [], providers: [], slots: [], entries: [], entry_sources: [] }),
   } as unknown as Routing;
 }
 

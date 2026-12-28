@@ -5,6 +5,7 @@ import type { OwnMemory } from "./own-memory.js";
 import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
 import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, Pair, RouteAnswer, Routing, SessionEntry, SessionPlan } from "./services.js";
+import type { ServedRecord } from "./served-record.js";
 import type { ProxySettings } from "./settings.js";
 import type { Strangers } from "./strangers.js";
 import { walk, type Request } from "./walk.js";
@@ -18,7 +19,7 @@ export interface Proxy {
   readonly port: number;
   readonly limits: LimitsAnswer;
   readonly catalog: Catalog;
-  readonly servedBy: Map<string, string>;
+  readonly servedRecord: ServedRecord;
   readonly ownMemory: OwnMemory;
   readonly sessionPlan: () => Promise<SessionPlan>;
   /** The secret the session's windows ask with, as it stands now. */
@@ -78,11 +79,11 @@ function isWithdrawn(catalog: Snapshot["catalog"], name: string | null, id: stri
  * The model C's routing would answer a request for `id` with, as a listing tells it; undefined when none would, or the
  * application's own service, whose models are not known here.
  */
-async function answeringModel(proxy: Proxy, { slots, catalog, listed }: Snapshot, id: string): Promise<CatalogModel | undefined> {
+async function answeringModel(proxy: Proxy, { slots, catalog, listed, sources }: Snapshot, id: string): Promise<CatalogModel | undefined> {
   const { chain } = await proxy.routing.resolve({ argument: { profile: proxy.settings.profile, slots, providers: catalog, requested_model: id } });
   const first = chain.find(({ provider, model }) => model === null || !isWithdrawn(catalog, provider, model));
   if (first === undefined || first.model === null) return undefined;
-  return listed.find((model) => model.id === first.model) ?? { id: first.model, name: first.name! };
+  return listed[sources.findIndex(({ provider, model }) => provider === first.provider && model === first.model)] ?? { id: first.model, name: first.name! };
 }
 
 /**
@@ -153,7 +154,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerR
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
-  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedBy: proxy.servedBy, sessionPlan: proxy.sessionPlan, strangers: proxy.strangers, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
+  const walker = { routing: proxy.routing, anthropic: proxy.anthropic, enums: proxy.enums, settings: proxy.settings, catalog: proxy.catalog, servedRecord: proxy.servedRecord, sessionPlan: proxy.sessionPlan, strangers: proxy.strangers, writeLog: proxy.writeLog, passThrough: () => passThrough(through, incoming, body, response, signal), ownService, estimateTokens };
   await walk(walker, request, response, signal);
 }
 

@@ -1,6 +1,6 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { Anthropic, FailureAnswer, LogLine, Pair, Routing, RoutingEnums } from "./services.js";
+import type { Anthropic, FailureAnswer, LogLine, Routed, Routing, RoutingEnums } from "./services.js";
 import { headersOf, pairsOf, writeBody } from "./wire.js";
 
 export interface PassThrough {
@@ -15,28 +15,36 @@ export interface PassThrough {
 
 export type Sent = { readonly incoming: IncomingMessage } | { readonly error: Error };
 
-function sentTo(target: string, method: string, headers: readonly Pair[], body: Uint8Array, signal: AbortSignal): Promise<Sent> {
-  const url = new URL(target);
+/** @implNote The length is set here since `node:http` leaves it out for a DELETE, whose body the service then cannot tell from a next request. */
+function sentTo(routed: Routed, method: string, body: Uint8Array, signal: AbortSignal): Promise<Sent> {
+  const url = new URL(routed.target);
+  const length = routed.sends_body === 1 ? { "content-length": String(body.length) } : {};
+  const headers = { ...headersOf([...routed.headers, ...routed.secret_headers]), ...length };
   const send = url.protocol === "https:" ? httpsRequest : httpRequest;
   return new Promise((resolve) => {
-    const outgoing = send(url, { method, headers: headersOf(headers), signal }, (incoming) => resolve({ incoming }));
+    const outgoing = send(url, { method, headers, signal }, (incoming) => resolve({ incoming }));
     outgoing.on("error", (error) => resolve({ error }));
-    outgoing.end(body);
+    outgoing.end(routed.sends_body === 1 ? body : undefined);
   });
 }
 
-/** Sends the request upstream with `body`, to the target and with the headers C answers, answering once its reply begins. */
+/**
+ * Sends the request upstream with `body`, to the target and with the headers C answers, answering once its reply begins. What of the
+ * conversation is no word of that service's models, as a line the user was told, is left out.
+ */
 export async function sent(through: PassThrough, request: IncomingMessage, body: Uint8Array, signal: AbortSignal): Promise<Sent> {
+  const own = await through.anthropic.own_service_body({ argument: { bytes: body } });
+  const bytes = own.is_cut === 1 ? own.bytes : body;
   const argument = {
     upstream: through.upstream,
     url: request.url!,
     headers: pairsOf(request.headers),
-    body_length: body.length,
+    method: request.method!,
     placeholder_authorization: through.placeholderAuthorization,
     placeholder_key_headers: through.keyHeaders,
   };
   const routed = await through.routing.pass_through({ argument });
-  return sentTo(routed.target, request.method!, routed.headers, body, signal);
+  return sentTo(routed, request.method!, bytes, signal);
 }
 
 export function unreachable(through: PassThrough, error: Error): Promise<FailureAnswer> {
@@ -61,7 +69,7 @@ export async function handedOn(through: PassThrough, upstream: IncomingMessage, 
   });
 }
 
-/** Sends the request upstream undecoded, and its answer back as it came. */
+/** Sends the request upstream, and its answer back as it came. */
 export async function passThrough(through: PassThrough, request: IncomingMessage, body: Buffer, response: ServerResponse, signal: AbortSignal): Promise<void> {
   const answered = await sent(through, request, body, signal);
   if (signal.aborted) return;

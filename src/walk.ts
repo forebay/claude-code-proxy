@@ -1,9 +1,11 @@
 import type { ServerResponse } from "node:http";
+import { AnswererTold } from "./answerers.js";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf, UNKNOWN_ANSWER } from "./error-message.js";
 import type { OwnService } from "./own-service.js";
 import { Relay, released } from "./relay.js";
 import type { Anthropic, CatalogModel, Enums, Handle, LogLine, Pair, Connector, ConnectorHandleAnswer, Report, Routing, SessionPlan, StepAnswer, StepArgument } from "./services.js";
+import type { ServedRecord } from "./served-record.js";
 import type { ProxySettings } from "./settings.js";
 import type { Strangers } from "./strangers.js";
 import { dueOf, ToldFirst, type Told } from "./told-first.js";
@@ -16,8 +18,8 @@ export interface Walker {
   readonly enums: Enums;
   readonly settings: ProxySettings;
   readonly catalog: Catalog;
-  /** The provider that last answered each model asked for, which C reads to tell when it changes. */
-  readonly servedBy: Map<string, string>;
+  /** Which provider last answered each model asked for, across the proxy's restarts. */
+  readonly servedRecord: ServedRecord;
   /** The providers the session was to run, as they stand at the call. */
   readonly sessionPlan: () => Promise<SessionPlan>;
   readonly strangers: Strangers;
@@ -47,10 +49,13 @@ interface Exchange {
   readonly signal: AbortSignal;
   snapshot: Snapshot;
   refreshed: boolean;
+  /** Whether the record of who served a model was waited for, read or not. */
+  hasAwaitedServers: boolean;
   session?: SessionPlan;
   failureBody?: string;
   /** What the user is to read before the answer, by the kind of its notice, unless another answer began with it by then. */
   readonly told: Map<number | string, Told>;
+  readonly answererTold: AnswererTold;
   /** The account whose failure was reported last, which a notice of a refused key is about. */
   failedAccount?: string | undefined;
 }
@@ -59,8 +64,8 @@ interface Exchange {
 const PICK_MODEL = "/model";
 
 function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArgument {
-  const { settings, servedBy } = exchange.walker;
-  const before = servedBy.get(exchange.request.model ?? "");
+  const { settings, servedRecord } = exchange.walker;
+  const { servers } = servedRecord;
   return {
     providers: exchange.snapshot.names,
     profile: settings.profile,
@@ -73,10 +78,11 @@ function argumentOf(exchange: Exchange, walk?: Handle, report?: Report): StepArg
     interface_command: settings.interfaceCommand,
     own_service: exchange.walker.ownService.argumentFor(exchange.request.model),
     pick_model: PICK_MODEL,
-    ...(before === undefined ? {} : { served_by: before }),
+    takes_model_id: 1,
+    ...(servers === undefined ? {} : { servers, servers_awaited: exchange.hasAwaitedServers ? 1 : 0 }),
     ...(exchange.session === undefined ? {} : { session: exchange.session }),
     ...(walk === undefined ? {} : { walk }),
-    ...(report === undefined ? {} : { report }),
+    ...(report === undefined ? {} : { report: { now: Date.now(), ...report } }),
   };
 }
 
@@ -117,15 +123,15 @@ async function stepped(exchange: Exchange, previous?: StepAnswer, report?: Repor
   if (answer.is_login_refused === 1 && mayRenew(exchange.request)) exchange.walker.ownService.refused();
   if (report !== undefined && report.accounts === undefined) exchange.failedAccount = report.account;
   noteToTell(exchange, answer, previous);
+  await exchange.answererTold.stepped(answer);
   return answer;
 }
 
-/** Notes which provider answered the model asked for, once one did. */
-function noteServed(exchange: Exchange, answer: StepAnswer, report: Report): void {
+/** Has a window hear of the key again once it was taken. */
+function noteKeyTaken(exchange: Exchange, answer: StepAnswer, report: Report): void {
   const { FOREBAY_REPORT_RESPONSE, FOREBAY_REPORT_STREAMED } = exchange.walker.enums.routing.forebay_report_kind;
   if (typeof answer.provider !== "string") return;
   if (report.kind !== FOREBAY_REPORT_RESPONSE && report.kind !== FOREBAY_REPORT_STREAMED) return;
-  exchange.walker.servedBy.set(exchange.request.model ?? "", answer.provider);
   exchange.walker.ownService.keyTaken(keyOf(answer, report.account));
 }
 
@@ -207,15 +213,16 @@ async function waited({ signal, walker }: Exchange, { wait_milliseconds: named }
 
 /**
  * Calls the provider step named, or reports why it is not asked; undefined once the client went away. The report names the
- * account the provider served on.
+ * plugin that was called and the account the provider served on.
  */
 async function called(exchange: Exchange, answer: StepAnswer): Promise<Report | undefined> {
   const connector = exchange.walker.catalog.whoOffers(answer.provider!, answer.model!);
   if (typeof connector === "string") return { kind: exchange.walker.enums.routing.forebay_report_kind.FOREBAY_REPORT_UNASKED, message: connector };
+  const plugin = exchange.walker.catalog.pluginOf(connector);
   return underToken(exchange, connector, async (token) => {
     const served = await handled(exchange, connector, answer, token);
     const report = await answered(exchange, connector, served, token);
-    return report === undefined || typeof served.account !== "string" ? report : { ...report, account: served.account };
+    return report && { ...report, ...(plugin === undefined ? {} : { plugin }), ...(typeof served.account === "string" ? { account: served.account } : {}) };
   });
 }
 
@@ -257,9 +264,9 @@ function strangerToTell({ strangers, ownService }: Walker): Told | undefined {
 }
 
 /** What the answer that begins may tell, what is of the user's own logins and keys first. */
-function toTell({ walker, told }: Exchange): Told[] {
+function toTell({ walker, told, answererTold }: Exchange): Told[] {
   const stranger = strangerToTell(walker);
-  return [...told.values(), ...(stranger === undefined ? [] : [stranger])];
+  return [...told.values(), ...answererTold.tolds, ...(stranger === undefined ? [] : [stranger])];
 }
 
 /** Hands the client what the provider served, a stream to its end and released. */
@@ -383,13 +390,21 @@ async function nextStep(exchange: Exchange, previous: StepAnswer, report?: Repor
  * holds only the calls, the I/O and their order.
  */
 export async function walk(walker: Walker, request: Request, response: ServerResponse, signal: AbortSignal): Promise<void> {
-  const exchange: Exchange = { walker, request, response, relay: new Relay(walker.anthropic, walker.enums, response, signal), signal, snapshot: await firstSnapshot(walker, request), refreshed: false, told: new Map() };
+  const { ownService } = walker;
+  const answererTold = new AnswererTold(ownService.answerers, request.model, async () => (ownService.isReadInWindow() ? { id: ownService.window } : undefined), walker.enums.routing.forebay_notice_kind);
+  const exchange: Exchange = { walker, request, response, relay: new Relay(walker.anthropic, walker.enums, response, signal), signal, snapshot: await firstSnapshot(walker, request), refreshed: false, hasAwaitedServers: false, told: new Map(), answererTold };
   let answer = await stepped(exchange);
   try {
     while (answer.kind !== walker.enums.routing.forebay_step_kind.FOREBAY_STEP_DONE && !signal.aborted) {
       if (answer.kind === walker.enums.routing.forebay_step_kind.FOREBAY_STEP_REFRESH_MODELS) {
         await walker.catalog.refreshed();
         exchange.refreshed = true;
+        answer = await nextStep(exchange, answer);
+        continue;
+      }
+      if (answer.kind === walker.enums.routing.forebay_step_kind.FOREBAY_STEP_READ_SERVERS) {
+        await walker.servedRecord.read();
+        exchange.hasAwaitedServers = true;
         answer = await nextStep(exchange, answer);
         continue;
       }
@@ -400,7 +415,7 @@ export async function walk(walker: Walker, request: Request, response: ServerRes
       }
       const report = await performed(exchange, answer);
       if (report === undefined || answer.walk === undefined) break;
-      noteServed(exchange, answer, report);
+      noteKeyTaken(exchange, answer, report);
       if (signal.aborted) break;
       answer = await nextStep(exchange, answer, report);
     }
@@ -408,5 +423,6 @@ export async function walk(walker: Walker, request: Request, response: ServerRes
     answer.walk?.release();
     exchange.relay.release();
     walker.ownService.release();
+    walker.servedRecord.keep();
   }
 }
