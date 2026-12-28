@@ -63,15 +63,20 @@ capability by id through its context, and reads its settings and writes its log 
 - `src/relay.ts`: a provider's stream through `anthropic.stream_encode`, one encoder per provider, and the error event
   C names when it fails after bytes went out; the stream is freed through the provider's `release_stream` when it
   offers one, a client going away included.
-- `src/pass-through.ts`: `routing.pass_through` and `reply_headers`, and `routing.failure` for an unreachable upstream.
-- `src/own-service.ts`: a model set to the user's own login. It sends the bytes `anthropic.own_service_body` answers, hands a
-  good answer on as it comes, and holds a failed one back, its body unread, until C says who answers instead.
+- `src/pass-through.ts`: the bytes `anthropic.own_service_body` answers, `routing.pass_through` and `reply_headers`, and `routing.failure` for an unreachable upstream.
+- `src/own-service.ts`: a model set to the user's own login. It hands a good
+  answer on as it comes, and holds a failed one back, its body unread, until C says who answers instead.
 - `src/catalog.ts`: the providers' models, kept by forebay-library's catalog object, which holds the rounds and the
   models; it reports each event through `routing.catalog_event`, performs the asks and sets the timers C names, parks
   each request that waits on the round C names, and reads the entries through `routing.catalog_read`. A listing waits for
   an open round; any other request reads the catalog as it stands and waits only when a step answers refresh models.
   An answer refused on its way into C, or by it, counts as failed, so the provider is asked again after the usual pause.
   It reports a provider that joins or leaves at once, so one that comes and goes between two requests counts too.
+- `src/one-at-a-time.ts`: has C keep something in a file by one call at a time, since each takes one of the few workers that every
+  request needs too, for seconds while another program holds the file; it tells the log once what went wrong,
+  and a stop waits for it no longer than it is told to.
+- `src/served-record.ts`: C's record of who served each model last, handed to every step and kept by `routing.keep_servers`. Both files
+  are those of opencode-proxy.
 - `src/settings.ts`: each setting whole through `weivel.config`'s `get_tree`.
 - `src/zone.ts`: the machine's zone offset and short name at an instant, from `Intl`, which C names a reset in.
 
@@ -135,9 +140,33 @@ since takes no conversation away from Anthropic in the
 middle of it, and joins the next session. The reason a provider is missing can hold paths and a plugin's own words, so it goes
 to Claude Code's screen and the log alone, never upstream.
 
-Of two providers that offer a model the user mapped to neither, the first in order serves it, but until it has answered
-which models it serves the other does. The log says once when a model moves (`alpha served ..., which beta served
-before`); a slot in the model map keeps it at one.
+**A model that two providers offer is listed for each, as `<provider>:<model>`**, and one that a single provider offers by
+its own id, unless that id begins with a provider's name and a colon. The full id always means that provider: once that one
+is gone it is refused, or goes on to what the user put behind that very model in a slot, which may be another provider's. A
+prompt for the plain id of a model two offer goes by the user's slot that holds it; with none, to the running one of them that
+served it last. With no such record, or with two slots that hold it at different providers, it is refused, naming the ids to pick from. While a provider may still answer that it offers the
+model too, a plain id no slot holds waits for one round and is then refused, naming the full id that is sure, unless the one that offers it
+served it last; past a provider
+that failed or is silent it is served, which the log and a line before the answer say.
+
+**A plain id stays with the provider that served it**, also after a restart: which one that was stands in `served.json` in the
+plugin's own folder. While that provider is down or silent the prompt is refused, naming it and the one that offers the model
+too, rather than sent to somebody the user did not choose. Once the user switched it off or removed it, or it offers the model
+no more, the other one serves, which the log says once (`alpha serves ..., which beta served before`) and a line before the answer.
+C holds who served each model last in memory: read once at the start and again after each request, by one call at a time that no request
+waits for. So what another running session's proxy wrote counts here from the prompt after the next one at the latest, or later while another
+program holds the file; what this one learned itself counts at once. Of two choices the newer one stays in the file, whoever writes last;
+a time more than ten minutes ahead counts as unknown. **Until the file was read once, a prompt whose
+provider depends on it has it read again and waits for that, two seconds at most**, which C asks for by a step of its own: more than one
+provider offers the model, or one does and the session has another that the user did not switch off. It then goes on as with an empty record, which the log
+says once. After three such waits in vain a prompt waits a tenth of a second at most, enough for a file that can be opened again. What such a prompt chose never replaces a choice the
+file turns out to hold. A stop tries a write that failed last once more and waits three seconds at most for the file; what is not written
+by then is lost.
+
+**The line stands before the first answer of each window**, once for each model and provider, in answers a user reads in a
+window alone. It is taken off what this proxy sends later, to a provider, to the user's own login and upstream, so no model behind it
+reads it. A conversation that goes on past the proxy keeps the line, and Claude reads it there: one that a plain `claude`, started
+without the loader, resumes. The conversations inside a batch are sent as they came too. A block of the assistant that is exactly such a line is taken off too, whoever wrote it.
 
 ## Who may use the proxy
 
@@ -206,7 +235,11 @@ came and the answer comes back as it came, compressed ones and streams included;
 - Without a login, that is with the placeholder or none, such a model is a 503 that says to sign in, unless another target runs.
 - **One change is made to a request**: thinking another provider wrote is cut out, since Anthropic answers a thinking block it did
   not sign with a 400 (read on 2026-12-23 under `https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting`).
-  A provider's thinking therefore reaches Claude Code with a marked signature, and Anthropic's own never reaches a provider.
+  A provider's thinking therefore reaches Claude Code with a marked signature (`forebay:`, alone where the provider signed
+  nothing), and Anthropic's own never reaches a provider. A provider gets the thinking back without the mark, and what it did not
+  sign with an empty signature. The same is cut from what goes upstream in a session without a provider. Thinking without the mark
+  goes as it came, as an `upstream` may be a service whose models sign nothing; a block of a provider's that broke off before it
+  ended, unsigned, is such a one too.
   A batch is not looked into, so marked thinking in one reaches the service, which refuses it. Claude Code sends no batches.
 - Of an answer with several `set-cookie` headers one is handed on, and a header of the request with letters outside ASCII
   arrives encoded twice. Claude Code sends and reads neither.
