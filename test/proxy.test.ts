@@ -2263,6 +2263,29 @@ describe("a window that was started for another address than the proxy sends to"
     expect((await sent(port, { ...PROMPT, headers: LOGIN, address: `${upstream.url}/a%20b/%C3%A9` })).headers["x-upstream"]).toBe("fake");
     expect(Object.keys(upstream.received[0]!.headers).filter((name) => name.includes("upstream"))).toEqual([]);
   }, RUN_BOUND);
+
+  it("has the address it names go nowhere, however often and in whatever case it is sent", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN], sonnet: [ALPHA] })), providerInstall("alpha", "as-asked")]);
+    const name = "x-claude-code-proxy-upstream";
+    const right = upstream.url;
+    const ways: Record<string, string | string[]>[] = [
+      { [name]: right }, { [name.toUpperCase()]: right }, { "X-Claude-Code-Proxy-Upstream": right },
+      { [name]: "" }, { [name]: [right, right] }, { [name]: [right, ELSEWHERE] }, { "X-Claude-Code-Proxy-Upstream": ["", right] },
+    ];
+    const statuses: number[] = [];
+    for (const way of ways) {
+      for (const what of [PROMPT, PROFILE]) statuses.push((await sent(port, { ...what, headers: { ...LOGIN, ...way }, address: null })).status);
+      expect((await sent(port, { path: "/v1/messages", headers: { ...LOGIN, ...way }, body: MESSAGES, address: null })).status).toBe(200);
+      const { status } = await sent(port, { ...PROMPT, path: `/${"0".repeat(64)}${PROMPT.path}`, headers: { ...LOGIN, ...way }, isStranger: true });
+      expect(status).toBe(403);
+    }
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 503, 503, 503, 503, 503, 503, 503, 503]);
+    expect(upstream.received).toHaveLength(6);
+    const handled = run.host.service<CallProbe>("alpha", "alpha:probe")!.handledHeaders;
+    expect(handled).toHaveLength(ways.length);
+    expect(JSON.stringify([upstream.received.map(({ headers }) => headers), handled]).toLowerCase()).not.toContain(name);
+  }, RUN_BOUND);
 });
 
 describe("a window left over from a session that ended", () => {
