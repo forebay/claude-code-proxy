@@ -180,7 +180,7 @@ and start again. A 403 would have Claude Code take the user's own login for refu
 **A request goes upstream only where its window was started to send it.** `upstream` is read when the proxy starts, and the
 launch that let the user's own login through may have read another one since. So a launch has Claude Code send the address it
 went by in `x-claude-code-proxy-upstream`. The proxy takes the header off as the request comes, so no log and no service sees
-it, and compares it with its own `upstream` right before it would send the request there. When they differ, or a request carries a login of the user's own
+it, and compares it with its own `upstream` right before it would send the request there. When they differ, or a request carries a login of the user's own, whichever headers `routing.pass_through` calls secret,
 and no such header, nothing is sent: it is a 503 with `x-should-retry: false` that says to close every window and start again. A request with the
 placeholder needs no header, and one a provider serves is not asked for it.
 
