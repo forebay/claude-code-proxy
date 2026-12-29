@@ -288,8 +288,9 @@ names. A stored model map goes under `routing.modelMap`, each slot a list of `{p
 each of those defaults by its dotted key, with its type, its layer (portable) and its label, which is what
 spisor-interface lists as the proxy's settings, those marked `advanced` below the port, the one its users may need.
 
-The proxy owns its placeholder. `frontDoor.placeholderAuthorization` names that setting, and spisor-host's runtime
-reads it when the proxy serves as Claude Code's front door, handing Claude Code the token after the loader standard's
+The proxy owns its placeholder. `frontDoor.placeholderAuthorization` names that setting. The run that
+serves the proxy as Claude Code's front door publishes its value in its ready record, as `frontDoor.authorization` beside the
+`address`, which is there without the session's secret, and the launch hands Claude Code the token after the loader standard's
 `authorizationPrefix` as `ANTHROPIC_AUTH_TOKEN`; so the value the proxy drops on a pass-through and the value Claude
 Code sends are one setting. `frontDoor.modelMap` names `routing.modelMap` the same way: the runtime hands Claude Code
 each stored slot's name to ask by, and its first model's to show, under the model variables the loader standard declares, so the
