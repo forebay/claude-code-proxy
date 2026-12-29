@@ -947,6 +947,25 @@ describe("an answer of the upstream", () => {
     }
   }, RUN_BOUND);
 
+  it("says how a host in its own letters is written, when a setting names one", async () => {
+    const port = await bare({ ...NOTHING_CHOSEN, upstream: "https://b\u00fccher.invalid" });
+
+    const answer = await sent(port, { ...PROFILE, address: "https://b%C3%BCcher.invalid" });
+
+    expect(answer.status).toBe(502);
+    expect(answer.body).toContain("if https://xn--bcher-kva.invalid:443 is the server a setting names, write its host there in that form");
+  }, RUN_BOUND);
+
+  it("never repeats a login an upstream holds, which it refuses", async () => {
+    const port = await bare({ ...NOTHING_CHOSEN, upstream: "http://someone:hidden@upstream.invalid" });
+
+    const answer = await sent(port, PROFILE);
+
+    expect(answer.status).toBe(500);
+    expect(answer.body).toContain("the setting upstream holds no absolute http or https URL without a login");
+    expect(answer.body).not.toMatch(/someone|hidden/);
+  }, RUN_BOUND);
+
   it("may be silent for forty requests at once while a file is read and another is answered", async () => {
     const port = await bare();
     const silent: ServerResponse[] = [];
