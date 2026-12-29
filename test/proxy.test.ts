@@ -2517,8 +2517,16 @@ describe("a program that does not know the session's address", () => {
     expect(JSON.stringify([answers, upstream.received])).not.toContain(secret);
     const record = readFileSync(join(run.home.processes, `${HOST_ID}.ready.json`), "utf8");
     await run.host.stop();
-    expect(record + loggedIn(run.home) + JSON.stringify(run.logged)).not.toContain(secret);
-    expect(JSON.parse(record)).toMatchObject({ asksEntry: true, environment: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}` } });
+    expect(record + loggedIn(run.home) + JSON.stringify(run.logged)).not.toMatch(new RegExp(`${secret}|the-users-own`));
+    expect(JSON.parse(record)).toEqual({
+      format: 1,
+      pid: process.pid,
+      started: expect.any(Number),
+      publishedAt: expect.any(Number),
+      publishedAwake: expect.any(Number),
+      asksEntry: true,
+      frontDoor: { address: `http://127.0.0.1:${port}`, authorization: "Bearer sk-ant-loader-proxy", authorizationSetting: "proxy.placeholderAuthorization" },
+    });
   }, RUN_BOUND);
 
   it("does not get in when the front door is started again, which the session's windows do", async () => {
