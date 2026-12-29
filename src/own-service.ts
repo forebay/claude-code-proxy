@@ -3,6 +3,7 @@ import type { Answerers } from "./answerers.js";
 import type { OwnMemory } from "./own-memory.js";
 import { handedOn, sentWhereMeant, unreachable, type PassThrough } from "./pass-through.js";
 import type { OwnServiceArgument, Pair, Report } from "./services.js";
+import type { UpstreamAnswer } from "./upstream-answer.js";
 import { isReadInWindow, windowOf } from "./user-window.js";
 import { pairsOf } from "./wire.js";
 
@@ -36,7 +37,7 @@ export class OwnService {
   readonly #credentials: readonly Pair[];
   readonly #login: string;
   readonly #window: string | undefined;
-  #held: IncomingMessage | undefined;
+  #held: UpstreamAnswer | undefined;
 
   constructor(request: OwnRequest, memory: OwnMemory) {
     this.#request = request;
@@ -113,11 +114,14 @@ export class OwnService {
   async asked(): Promise<Report | undefined> {
     const { through, incoming, body, response, signal } = this.#request;
     const answered = await sentWhereMeant(through, incoming, body, signal);
-    if (signal.aborted) return undefined;
+    if (signal.aborted) {
+      if ("answer" in answered) await answered.answer.release();
+      return undefined;
+    }
     if ("error" in answered) return { kind: through.enums.forebay_report_kind.FOREBAY_REPORT_THROWN, message: (await unreachable(through, answered.error)).message };
-    if (answered.incoming.statusCode! >= FIRST_FAILED_STATUS) return this.#heldBack(answered.incoming);
+    if (answered.answer.status >= FIRST_FAILED_STATUS) return this.#heldBack(answered.answer);
     this.#memory.accept(this.#login, this.#window);
-    await handedOn(through, answered.incoming, response);
+    await handedOn(through, answered.answer, response);
     return response.destroyed && !response.writableFinished ? undefined : { kind: through.enums.forebay_report_kind.FOREBAY_REPORT_RESPONSE };
   }
 
@@ -130,19 +134,18 @@ export class OwnService {
 
   /** Ends an answer that was held back and that nobody is handed. */
   release(): void {
-    this.#held?.destroy();
+    void this.#held?.release();
     this.#held = undefined;
   }
 
   /** @implNote Its body is left unread, so whoever answers next waits for no more than the headers. */
-  async #heldBack(incoming: IncomingMessage): Promise<Report> {
+  async #heldBack(answer: UpstreamAnswer): Promise<Report> {
     const { through } = this.#request;
-    incoming.on("error", () => undefined);
-    this.#held = incoming;
-    const headers = pairsOf(incoming.headers);
+    this.#held = answer;
+    const { headers, status } = answer;
     const now = Date.now();
     const reset = await through.anthropic.reset_time({ argument: { headers, now } });
     const wait = reset.has_reset_at === 1 ? { has_retry_after: 1, retry_after_milliseconds: Math.max(0, reset.reset_at - now) } : {};
-    return { kind: through.enums.forebay_report_kind.FOREBAY_REPORT_FAILURE, status: incoming.statusCode!, headers, now, ...wait };
+    return { kind: through.enums.forebay_report_kind.FOREBAY_REPORT_FAILURE, status, headers, now, ...wait };
   }
 }

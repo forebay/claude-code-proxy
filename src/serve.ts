@@ -5,7 +5,7 @@ import { NotMeantForUpstream, takenAddress } from "./meant-for.js";
 import type { OwnMemory } from "./own-memory.js";
 import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
-import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, Pair, RouteAnswer, Routing, SessionEntry, SessionPlan } from "./services.js";
+import type { Anthropic, Body, CatalogModel, Enums, Http, LimitsAnswer, LogLine, Pair, RouteAnswer, Routing, SessionEntry, SessionPlan } from "./services.js";
 import type { ServedRecord } from "./served-record.js";
 import type { ProxySettings } from "./settings.js";
 import type { Strangers } from "./strangers.js";
@@ -15,6 +15,7 @@ import { BodyTooLarge, bodyOf, disconnectSignal, drainedUnread, pairsOf, writeBo
 export interface Proxy {
   readonly routing: Routing;
   readonly anthropic: Anthropic;
+  readonly http: Http;
   readonly enums: Enums;
   readonly settings: ProxySettings;
   readonly port: number;
@@ -151,7 +152,7 @@ async function routed(proxy: Proxy, incoming: IncomingMessage, address: string |
   const route = await proxy.anthropic.route_request({ argument: { method: incoming.method!, path: incoming.url!, has_body: body.length > 0 ? 1 : 0 } });
   const request = await requestOf(proxy, route, incoming, body, response);
   const { upstream, placeholderAuthorization } = proxy.settings;
-  const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, address, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
+  const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, http: proxy.http, upstream, address, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
