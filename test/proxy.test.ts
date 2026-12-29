@@ -783,7 +783,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const health = await sent(port, { method: "GET", path: "/health" });
 
     expect(listed.status).toBe(200);
-    expect(JSON.parse(listed.body)).toMatchObject({ data: [{ id: MODEL, display_name: MODEL }], first_id: MODEL, has_more: false });
+    expect(JSON.parse(listed.body)).toMatchObject({ data: [{ id: MODEL, display_name: MODEL, provider: "alpha" }], first_id: MODEL, has_more: false });
     expect(health).toMatchObject({ status: 200, body: "ok" });
     expect(upstream.received).toHaveLength(0);
   }, RUN_BOUND);
@@ -799,8 +799,8 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const listed = await sent(port, { method: "GET", path: "/v1/models" });
     const looked = await sent(port, { method: "GET", path: `/v1/models/${MODEL}` });
 
-    const silent = { type: "model", id: MODEL, display_name: MODEL, created_at: expect.any(String), ...sizes };
-    expect(JSON.parse(listed.body).data).toEqual([silent, expect.objectContaining({ id: "small", max_input_tokens: 32_768, max_tokens: 4_096 })]);
+    const silent = { type: "model", id: MODEL, display_name: MODEL, created_at: expect.any(String), ...sizes, provider: "alpha" };
+    expect(JSON.parse(listed.body).data).toEqual([silent, expect.objectContaining({ id: "small", max_input_tokens: 32_768, max_tokens: 4_096, provider: "beta" })]);
     expect(JSON.parse(looked.body)).toEqual(silent);
   }, RUN_BOUND);
 
@@ -1935,8 +1935,8 @@ describe("a model that two providers offer", () => {
 
     const listed = await sent(port, { method: "GET", path: "/v1/models" });
 
-    const alpha = expect.objectContaining({ id: `alpha:${MODEL}`, max_input_tokens: 1_000_000, max_tokens: 64_000 });
-    const beta = expect.objectContaining({ id: `beta:${MODEL}`, max_input_tokens: 200_000, max_tokens: 8_000 });
+    const alpha = expect.objectContaining({ id: `alpha:${MODEL}`, max_input_tokens: 1_000_000, max_tokens: 64_000, provider: "alpha" });
+    const beta = expect.objectContaining({ id: `beta:${MODEL}`, max_input_tokens: 200_000, max_tokens: 8_000, provider: "beta" });
     expect(JSON.parse(listed.body).data).toEqual([alpha, beta]);
     expect([await lookedUp(`alpha:${MODEL}`), await lookedUp(`beta:${MODEL}`)]).toEqual([alpha, beta]);
     for (const provider of ["beta", "alpha"]) expect(served(await sent(port, { path: "/v1/messages", body: asking(`${provider}:${MODEL}`) }))).toBe(`served by ${provider}`);

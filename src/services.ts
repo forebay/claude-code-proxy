@@ -349,8 +349,9 @@ export interface Anthropic {
   stream_encode(input: { argument: StreamEncodeArgument }): Promise<Body>;
   stream_encode_finish(input: { argument: StreamEncodeArgument }): Promise<Body>;
   error_envelope(input: { argument: { reply_kind: number; message: string } }): Promise<Body>;
-  model_listing(input: { argument: { models: readonly CatalogModel[] } }): Promise<Body>;
-  model_lookup(input: { argument: { models: readonly CatalogModel[]; id: string } }): Promise<Body>;
+  /** `providers` names who provides each of `models`, in that order. */
+  model_listing(input: { argument: { models: readonly CatalogModel[]; providers: readonly string[] } }): Promise<Body>;
+  model_lookup(input: { argument: { models: readonly CatalogModel[]; providers: readonly string[]; id: string } }): Promise<Body>;
   rate_limit_reply(input: { argument: RateLimitArgument }): Promise<Reply>;
   estimate_tokens(input: { argument: { bytes: Uint8Array } }): Promise<Body>;
   reset_time(input: { argument: { headers: readonly Pair[]; now: number } }): Promise<{ has_reset_at: number; reset_at: number }>;
