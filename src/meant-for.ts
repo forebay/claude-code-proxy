@@ -20,23 +20,17 @@ export function takenAddress(incoming: IncomingMessage): string | undefined {
   return typeof address === "string" ? address : undefined;
 }
 
-/** The headers that may carry a login, and no other. */
-export function credentialsIn(headers: readonly Pair[], keyHeaders: readonly string[]): Pair[] {
-  const names = new Set(["authorization", ...keyHeaders.map((name) => name.toLowerCase())]);
-  return headers.filter(({ name }) => names.has(name.toLowerCase()));
-}
-
 /** @implNote A launch escapes what a header cannot carry the same way. */
 function asHeader(upstream: unknown): string {
   return String(upstream).replace(/[^\x21-\x7e]+/gu, encodeURIComponent);
 }
 
 /**
- * Whether a request started for `address` may go to `upstream`; `leaving` are the headers it leaves with, the placeholder
- * gone, so a credential among them is the user's own.
+ * Whether a request started for `address` may go to `upstream`; `secrets` are the headers routing says carry a credential, the
+ * placeholder gone, so any of them is the user's own.
  *
  * @implNote `upstream` is read at the start alone, so a window opened later can have been let in for another one.
  */
-export function isMeantFor(upstream: unknown, address: string | undefined, leaving: readonly Pair[], keyHeaders: readonly string[]): boolean {
-  return address === undefined ? credentialsIn(leaving, keyHeaders).length === 0 : address === asHeader(upstream);
+export function isMeantFor(upstream: unknown, address: string | undefined, secrets: readonly Pair[]): boolean {
+  return address === undefined ? secrets.length === 0 : address === asHeader(upstream);
 }
