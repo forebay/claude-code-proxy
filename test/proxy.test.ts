@@ -2249,6 +2249,19 @@ describe("a window that was started for another address than the proxy sends to"
     expect(loggedIn(run.home)).not.toContain(ELSEWHERE);
   }, RUN_BOUND);
 
+  it.each([
+    ["alone", {}],
+    ["beside the placeholder", PLACEHOLDER],
+  ])("has no cookie sent on where it names no address, %s", async (_how, beside) => {
+    const port = await freePort();
+    await started([proxyInstall(port, NOTHING_CHOSEN)]);
+    const cookie = { ...beside, cookie: "session=the-users-own" };
+    for (const what of [PROMPT, PROFILE, { path: "/v1/anything/new", body: "{}" }]) expectKeptBack(await sent(port, { ...what, headers: cookie, address: null }));
+    expect(upstream.received).toEqual([]);
+    expect((await sent(port, { ...PROFILE, headers: cookie })).headers["x-upstream"]).toBe("fake");
+    expect(upstream.received[0]!.headers.cookie).toBe("session=the-users-own");
+  }, RUN_BOUND);
+
   it("needs no address without a login of its own, and is served by a provider, whom nothing of it reaches", async () => {
     const port = await freePort();
     const run = await started([proxyInstall(port), providerInstall("alpha", "as-asked")]);

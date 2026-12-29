@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Answerers } from "./answerers.js";
-import { credentialsIn } from "./meant-for.js";
 import type { OwnMemory } from "./own-memory.js";
 import { handedOn, sentWhereMeant, unreachable, type PassThrough } from "./pass-through.js";
 import type { OwnServiceArgument, Pair, Report } from "./services.js";
@@ -24,6 +23,12 @@ export interface OwnRequest {
   readonly models: readonly string[];
 }
 
+/** The headers of the request that may carry a login, and no other. */
+function credentialsOf({ through, incoming }: OwnRequest): Pair[] {
+  const names = new Set(["authorization", ...through.keyHeaders.map((name) => name.toLowerCase())]);
+  return pairsOf(incoming.headers).filter(({ name }) => names.has(name.toLowerCase()));
+}
+
 /** Asks the application's own service, and holds an answer it failed with back until C decided what becomes of it. */
 export class OwnService {
   readonly #request: OwnRequest;
@@ -36,7 +41,7 @@ export class OwnService {
   constructor(request: OwnRequest, memory: OwnMemory) {
     this.#request = request;
     this.#memory = memory;
-    this.#credentials = credentialsIn(pairsOf(request.incoming.headers), request.through.keyHeaders);
+    this.#credentials = credentialsOf(request);
     this.#login = memory.loginOf(this.#credentials);
     this.#window = windowOf(request.incoming.headers);
   }
