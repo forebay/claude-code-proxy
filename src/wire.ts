@@ -4,12 +4,21 @@ import type { Pair } from "./services.js";
 /** The body did not fit under the limit C set; the rest of it is still unread. */
 export class BodyTooLarge extends Error {}
 
+/** One pair for each value, so a `set-cookie` sent more than once stays as many cookies. */
 export function pairsOf(headers: IncomingHttpHeaders): Pair[] {
-  return Object.entries(headers).flatMap(([name, value]) => (value === undefined ? [] : [{ name, value: Array.isArray(value) ? value.join(", ") : value }]));
+  return Object.entries(headers).flatMap(([name, value]) => [value ?? []].flat().map((one) => ({ name, value: one })));
 }
 
-export function headersOf(pairs: readonly Pair[]): Record<string, string> {
-  return Object.fromEntries(pairs.map((pair) => [pair.name, pair.value]));
+/** The headers as `node:http` takes them, every value of a name given more than once kept in order. */
+export function headersOf(pairs: readonly Pair[]): Record<string, string | string[]> {
+  const given = new Map<string, { readonly name: string; readonly values: string[] }>();
+  for (const { name, value } of pairs) {
+    const key = name.toLowerCase();
+    const header = given.get(key) ?? { name, values: [] };
+    header.values.push(value);
+    given.set(key, header);
+  }
+  return Object.fromEntries([...given.values()].map(({ name, values }) => [name, values.length === 1 ? values[0]! : values]));
 }
 
 /** The whole body, refused with BodyTooLarge as soon as it is known to pass `maxBytes`. */
