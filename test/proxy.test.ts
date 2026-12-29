@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -846,6 +847,121 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
       fix: "fix or disable claude-code-proxy",
     });
     expect(readyRecord(run.home).refused).toContain("or choose a free one as proxy.port with claude-code-loader loader settings");
+  }, RUN_BOUND);
+});
+
+/** A proxy that refuses every tunnel, answering which hosts it was asked for. */
+async function refusingTunnels(): Promise<{ readonly url: string; readonly asked: string[] }> {
+  const asked: string[] = [];
+  const server = createServer((socket) => {
+    socket.on("error", () => undefined);
+    socket.once("data", (head) => {
+      asked.push(head.toString("latin1").split("\r\n")[0]!);
+      socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    });
+  });
+  blockers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, asked };
+}
+
+describe("an answer of the upstream", () => {
+  const PROFILE = { method: "GET", path: "/api/oauth/profile" };
+
+  /** The proxy alone, which sends every request upstream. */
+  async function bare(settings: Record<string, unknown> = NOTHING_CHOSEN): Promise<number> {
+    const port = await freePort();
+    await started([proxyInstall(port, settings)]);
+    return port;
+  }
+
+  it("is handed on with every repeat of a name, each byte of a value and its body as it was sent", async () => {
+    const port = await bare();
+    const body = gzipSync("compressed");
+    upstream.answersWith((response) => {
+      response.writeHead(200, { "set-cookie": ["a=1", "b=2"], "x-name": Buffer.from("zo\u00eb", "utf8").toString("latin1"), "content-encoding": "gzip", "content-length": String(body.length) });
+      response.end(body);
+    });
+
+    const answer = await sent(port, PROFILE);
+
+    expect(answer.headers).toMatchObject({ "set-cookie": ["a=1", "b=2"], "content-encoding": "gzip", "content-length": String(body.length) });
+    expect(Buffer.from(String(answer.headers["x-name"]), "latin1").toString("utf8")).toBe("zo\u00eb");
+    expect(answer.body).toBe(body.toString("utf8"));
+  }, RUN_BOUND);
+
+  it("is handed on when it is a redirect, which nobody follows", async () => {
+    const port = await bare();
+    upstream.answersWith((response) => {
+      response.writeHead(307, { location: "/elsewhere" });
+      response.end();
+    });
+
+    expect(await sent(port, PROFILE)).toMatchObject({ status: 307, headers: { location: "/elsewhere" } });
+    expect(upstream.received).toHaveLength(1);
+  }, RUN_BOUND);
+
+  it.each([
+    ["before it began", (_response: ServerResponse): void => undefined],
+    ["in the middle of it", (response: ServerResponse): void => void response.writeHead(200).write("begun")],
+  ])("is ended at the upstream once the client goes away %s", async (_when, begin) => {
+    const port = await bare();
+    const ended = new Promise<void>((resolve) => {
+      upstream.answersWith((response) => {
+        response.once("close", () => resolve());
+        begin(response);
+      });
+    });
+
+    const request = pending(port, PROFILE);
+    await vi.waitFor(() => expect(upstream.received).toHaveLength(1), ANSWER_BOUND);
+    await waited(200);
+    await request.abandon();
+
+    await ended;
+  }, RUN_BOUND);
+
+  it("is broken off for the client when it breaks off", async () => {
+    const port = await bare();
+    upstream.answersWith((response) => {
+      response.writeHead(200, { "content-length": "100" });
+      response.write("begun", () => response.destroy());
+    });
+
+    await expect(sent(port, PROFILE)).rejects.toThrow();
+  }, RUN_BOUND);
+
+  it("is asked for through the proxy the environment names", async () => {
+    const proxy = await refusingTunnels();
+    vi.stubEnv("HTTPS_PROXY", proxy.url);
+    vi.stubEnv("NO_PROXY", "");
+    try {
+      const port = await bare({ ...NOTHING_CHOSEN, upstream: "https://upstream.invalid" });
+
+      expect((await sent(port, PROFILE)).status).toBe(502);
+      expect(proxy.asked).toEqual(["CONNECT upstream.invalid:443 HTTP/1.1"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, RUN_BOUND);
+
+  it("may be silent for forty requests at once while a file is read and another is answered", async () => {
+    const port = await bare();
+    const silent: ServerResponse[] = [];
+    upstream.answersWith((response, { url }) => {
+      if (url === "/quick") response.end("quick");
+      else silent.push(response.writeHead(200));
+    });
+    const waiting = Array.from({ length: 40 }, () => pending(port, PROFILE));
+    try {
+      await vi.waitFor(() => expect(silent).toHaveLength(40), ANSWER_BOUND);
+      const begun = Date.now();
+      await readFile(join(REPOSITORY, "plugin.json"));
+      expect((await sent(port, { method: "GET", path: "/quick" })).body).toBe("quick");
+      expect(Date.now() - begun).toBeLessThan(2_000);
+    } finally {
+      await Promise.all(waiting.map((request) => request.abandon()));
+    }
   }, RUN_BOUND);
 });
 
