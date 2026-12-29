@@ -966,7 +966,8 @@ describe("what the proxy sends upstream", () => {
     ["sonnet", mapped({ sonnet: `alpha/${MODEL}` }), "claude-sonnet-4-5-20250929"],
   ])("is no reason to wait for a provider that has not answered when it is known who is meant, with %s mapped", async (_what, settings, model) => {
     const port = await freePort();
-    await started([proxyInstall(port, settings), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "other-model", modelsDelay: "1500" })]);
+    const run = await started([proxyInstall(port, settings), providerInstall("alpha", "plain"), providerInstall("beta", "plain", { model: "other-model", modelsDelay: "1500" })]);
+    const probe = run.host.service<{ firstAskedAt: number }>("beta", "beta:probe")!;
 
     const begun = Date.now();
     const served = await sent(port, { path: "/v1/messages", body: asking(model) });
@@ -976,7 +977,7 @@ describe("what the proxy sends upstream", () => {
     expect(served.body).toContain("served by alpha");
     expect(took).toBeLessThan(1_000);
     expect(other.body).toContain("served by beta");
-    expect(Date.now() - begun).toBeGreaterThan(1_400);
+    expect(Date.now() - probe.firstAskedAt).toBeGreaterThan(1_400);
   }, RUN_BOUND);
 
   it("has a slot nobody filled wait for a provider that has not answered before one stands in for it", async () => {
