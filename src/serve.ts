@@ -76,15 +76,21 @@ function isWithdrawn(catalog: Snapshot["catalog"], name: string | null, id: stri
   return named.length > 0 && !named.some(({ models }) => (models ?? []).some((model) => model.id === id));
 }
 
+interface Answering {
+  readonly model: CatalogModel;
+  readonly provider: string;
+}
+
 /**
- * The model C's routing would answer a request for `id` with, as a listing tells it; undefined when none would, or the
+ * The model C's routing would answer a request for `id` with, as a listing tells it, and who provides it; undefined when none would, or the
  * application's own service, whose models are not known here.
  */
-async function answeringModel(proxy: Proxy, { slots, catalog, listed, sources }: Snapshot, id: string): Promise<CatalogModel | undefined> {
+async function answeringModel(proxy: Proxy, { slots, catalog, listed, sources }: Snapshot, id: string): Promise<Answering | undefined> {
   const { chain } = await proxy.routing.resolve({ argument: { profile: proxy.settings.profile, slots, providers: catalog, requested_model: id } });
   const first = chain.find(({ provider, model }) => model === null || !isWithdrawn(catalog, provider, model));
   if (first === undefined || first.model === null) return undefined;
-  return listed[sources.findIndex(({ provider, model }) => provider === first.provider && model === first.model)] ?? { id: first.model, name: first.name! };
+  const model = listed[sources.findIndex(({ provider, model }) => provider === first.provider && model === first.model)] ?? { id: first.model, name: first.name! };
+  return { model, provider: first.provider! };
 }
 
 /**
@@ -92,13 +98,13 @@ async function answeringModel(proxy: Proxy, { slots, catalog, listed, sources }:
  * name it knows stands for here; C answers one no slot and no provider has a model for, or a malformed one, as unknown.
  */
 async function lookedUp(proxy: Proxy, response: ServerResponse, lookup: string, id: string | undefined, snapshot: Snapshot): Promise<void> {
-  const model = id === undefined ? undefined : await answeringModel(proxy, snapshot, id);
-  const argument = model === undefined ? { models: [], id: id ?? lookup } : { models: [model], id: model.id };
+  const answering = id === undefined ? undefined : await answeringModel(proxy, snapshot, id);
+  const argument = answering === undefined ? { models: [], providers: [], id: id ?? lookup } : { models: [answering.model], providers: [answering.provider], id: answering.model.id };
   written(response, await proxy.anthropic.model_lookup({ argument }));
 }
 
-async function listed(proxy: Proxy, response: ServerResponse, models: readonly CatalogModel[]): Promise<void> {
-  written(response, await proxy.anthropic.model_listing({ argument: { models } }));
+async function listed(proxy: Proxy, response: ServerResponse, { listed: models, sources }: Snapshot): Promise<void> {
+  written(response, await proxy.anthropic.model_listing({ argument: { models, providers: sources.map(({ provider }) => provider) } }));
 }
 
 /** A request the proxy answers itself, unless C sends it upstream as it came. */
@@ -131,7 +137,7 @@ async function requestOf(proxy: Proxy, { kind: route, model_id }: RouteAnswer, i
   const operations = proxy.enums.routing.forebay_operation;
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MESSAGES) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_MESSAGE);
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_COUNT_TOKENS) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_COUNT_TOKENS);
-  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (snapshot) => listed(proxy, response, snapshot.listed));
+  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (snapshot) => listed(proxy, response, snapshot));
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP) {
     const id = modelIdOf(model_id!);
     return { ...answeredHere(proxy, incoming, (snapshot) => lookedUp(proxy, response, model_id!, id, snapshot)), model: id ?? null };
