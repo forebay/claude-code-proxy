@@ -41,6 +41,8 @@ interface Probe {
   released: number;
   releasedWhileReading: number;
   asks: number;
+  /** When it was first asked for its models, from which its delay counts. */
+  firstAskedAt?: number;
   cancelled: number;
   readonly handledTokens: bigint[];
   readonly cancelledTokens: bigint[];
@@ -240,6 +242,7 @@ export default {
       async models() {
         asks += 1;
         probe.asks = asks;
+        probe.firstAskedAt ??= Date.now();
         const first = asks === 1;
         if (mode === "models-refused") throw new Error(`${name}\u0000broke`);
         const delay = first && firstAskDelay > 0 ? firstAskDelay : modelsDelay;
