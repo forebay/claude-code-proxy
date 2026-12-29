@@ -37,7 +37,7 @@ function pathOf(port: number, { path, isStranger }: Sent): string {
   return isStranger === true || path === "/health" || entry === undefined ? path : `/${entry.secret()}${path}`;
 }
 
-function headersOf(port: number, { headers, isStranger, address = entries.get(port)?.address }: Sent): Record<string, string> {
+function headersOf(port: number, { headers, isStranger, address = entries.get(port)?.address }: Sent): Record<string, string | string[]> {
   const named: Record<string, string> = isStranger === true || typeof address !== "string" ? {} : { "x-claude-code-proxy-upstream": address };
   return { "content-type": "application/json", ...named, ...headers };
 }
