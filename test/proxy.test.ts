@@ -938,7 +938,9 @@ describe("an answer of the upstream", () => {
     try {
       const port = await bare({ ...NOTHING_CHOSEN, upstream: "https://upstream.invalid" });
 
-      expect((await sent(port, PROFILE)).status).toBe(502);
+      const answer = await sent(port, PROFILE);
+      expect(answer.status).toBe(502);
+      expect(answer.body).toContain(`the proxy ${proxy.url}, named in the variable HTTPS_PROXY, refused`);
       expect(proxy.asked).toEqual(["CONNECT upstream.invalid:443 HTTP/1.1"]);
     } finally {
       vi.unstubAllEnvs();
@@ -1342,13 +1344,22 @@ describe("what the proxy sends upstream", () => {
     await started([proxyInstall(port, NOTHING_CHOSEN)]);
     const login = { authorization: "Bearer the-users-own", cookie: "a=b; c=d", "x-api-key": "the-users-key" };
 
-    for (const method of ["POST", "DELETE"]) expect((await sent(port, { method, path: "/v1/messages", headers: { ...login, ...framing }, body })).status).toBe(200);
+    for (const method of ["POST", "PATCH", "DELETE"]) expect((await sent(port, { method, path: "/v1/messages", headers: { ...login, ...framing }, body })).status).toBe(200);
 
-    expect(upstream.received.map(({ body: arrived }) => arrived === body)).toEqual([true, true]);
+    expect(upstream.received.map(({ body: arrived }) => arrived === body)).toEqual([true, true, true]);
     for (const { headers } of upstream.received) {
       expect(headers).toMatchObject({ ...login, "content-length": String(body.length), host: new URL(upstream.url).host });
       expect(headers["transfer-encoding"]).toBeUndefined();
     }
+  }, RUN_BOUND);
+
+  it("is a DELETE without a body and a length", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, NOTHING_CHOSEN)]);
+
+    expect((await sent(port, { method: "DELETE", path: "/v1/messages" })).status).toBe(200);
+
+    expect(upstream.received.map(({ body, headers }) => [body, headers["content-length"], headers["transfer-encoding"]])).toEqual([["", undefined, undefined]]);
   }, RUN_BOUND);
 
   it("is no body of a GET or a HEAD, which goes without one", async () => {
@@ -2391,6 +2402,7 @@ describe("a window that was started for another address than the proxy sends to"
     const port = await freePort();
     await started([proxyInstall(port, { ...NOTHING_CHOSEN, upstream: `${upstream.url}/a b/\u00e9` })]);
     expect((await sent(port, { ...PROMPT, headers: LOGIN, address: `${upstream.url}/a%20b/%C3%A9` })).headers["x-upstream"]).toBe("fake");
+    expect(upstream.received[0]!.url).toBe(`/a%20b/%C3%A9${PROMPT.path}`);
     expect(Object.keys(upstream.received[0]!.headers).filter((name) => name.includes("upstream"))).toEqual([]);
   }, RUN_BOUND);
 
