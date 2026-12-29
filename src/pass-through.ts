@@ -17,6 +17,11 @@ export interface PassThrough {
   readonly writeLog: (lines: readonly LogLine[]) => void;
 }
 
+/** Whether a request came with a body, one of 0 bytes included. */
+function hasBody({ headers }: IncomingMessage): boolean {
+  return headers["content-length"] !== undefined || headers["transfer-encoding"] !== undefined;
+}
+
 export type Sent = { readonly answer: UpstreamAnswer } | { readonly error: Error };
 
 /**
@@ -37,7 +42,7 @@ export async function sentWhereMeant(through: PassThrough, request: IncomingMess
   };
   const routed = await through.routing.pass_through({ argument });
   if (!isMeantFor(through.upstream, through.address, routed.secret_headers)) throw new NotMeantForUpstream();
-  const leaving = { target: routed.target, method: request.method!, headers: routed.headers, secretHeaders: routed.secret_headers, body: routed.sends_body === 1 ? bytes : undefined };
+  const leaving = { target: routed.target, method: request.method!, headers: routed.headers, secretHeaders: routed.secret_headers, body: routed.sends_body === 1 && hasBody(request) ? bytes : undefined };
   try {
     return { answer: await upstreamAnswer(through.http, leaving, signal) };
   } catch (error) {
