@@ -1,7 +1,7 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isMeantFor, NotMeantForUpstream } from "./meant-for.js";
-import type { Anthropic, FailureAnswer, LogLine, Pair, Routed, Routing, RoutingEnums } from "./services.js";
+import type { Anthropic, FailureAnswer, LogLine, Routed, Routing, RoutingEnums } from "./services.js";
 import { headersOf, pairsOf, writeBody } from "./wire.js";
 
 export interface PassThrough {
@@ -18,15 +18,11 @@ export interface PassThrough {
 
 export type Sent = { readonly incoming: IncomingMessage } | { readonly error: Error };
 
-function leavingHeaders({ headers, secret_headers }: Routed): Pair[] {
-  return [...headers, ...secret_headers];
-}
-
 /** @implNote The length is set here since `node:http` leaves it out for a DELETE, whose body the service then cannot tell from a next request. */
 function sent(routed: Routed, method: string, body: Uint8Array, signal: AbortSignal): Promise<Sent> {
   const url = new URL(routed.target);
   const length = routed.sends_body === 1 ? { "content-length": String(body.length) } : {};
-  const headers = { ...headersOf(leavingHeaders(routed)), ...length };
+  const headers = { ...headersOf([...routed.headers, ...routed.secret_headers]), ...length };
   const send = url.protocol === "https:" ? httpsRequest : httpRequest;
   return new Promise((resolve) => {
     const outgoing = send(url, { method, headers, signal }, (incoming) => resolve({ incoming }));
@@ -52,7 +48,7 @@ export async function sentWhereMeant(through: PassThrough, request: IncomingMess
     placeholder_key_headers: through.keyHeaders,
   };
   const routed = await through.routing.pass_through({ argument });
-  if (!isMeantFor(through.upstream, through.address, leavingHeaders(routed), through.keyHeaders)) throw new NotMeantForUpstream();
+  if (!isMeantFor(through.upstream, through.address, routed.secret_headers)) throw new NotMeantForUpstream();
   return sent(routed, request.method!, bytes, signal);
 }
 
