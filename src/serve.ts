@@ -1,10 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Catalog, Snapshot } from "./catalog.js";
 import { messageOf } from "./error-message.js";
+import { NotMeantForUpstream, takenAddress } from "./meant-for.js";
 import type { OwnMemory } from "./own-memory.js";
 import { OwnService } from "./own-service.js";
 import { passThrough } from "./pass-through.js";
-import type { Anthropic, Body, CatalogModel, Enums, LimitsAnswer, LogLine, Pair, RouteAnswer, Routing, SessionEntry, SessionPlan } from "./services.js";
+import type { Anthropic, Body, CatalogModel, Enums, Http, LimitsAnswer, LogLine, Pair, RouteAnswer, Routing, SessionEntry, SessionPlan } from "./services.js";
 import type { ServedRecord } from "./served-record.js";
 import type { ProxySettings } from "./settings.js";
 import type { Strangers } from "./strangers.js";
@@ -14,6 +15,7 @@ import { BodyTooLarge, bodyOf, disconnectSignal, drainedUnread, pairsOf, writeBo
 export interface Proxy {
   readonly routing: Routing;
   readonly anthropic: Anthropic;
+  readonly http: Http;
   readonly enums: Enums;
   readonly settings: ProxySettings;
   readonly port: number;
@@ -75,15 +77,21 @@ function isWithdrawn(catalog: Snapshot["catalog"], name: string | null, id: stri
   return named.length > 0 && !named.some(({ models }) => (models ?? []).some((model) => model.id === id));
 }
 
+interface Answering {
+  readonly model: CatalogModel;
+  readonly provider: string;
+}
+
 /**
- * The model C's routing would answer a request for `id` with, as a listing tells it; undefined when none would, or the
+ * The model C's routing would answer a request for `id` with, as a listing tells it, and who provides it; undefined when none would, or the
  * application's own service, whose models are not known here.
  */
-async function answeringModel(proxy: Proxy, { slots, catalog, listed, sources }: Snapshot, id: string): Promise<CatalogModel | undefined> {
+async function answeringModel(proxy: Proxy, { slots, catalog, listed, sources }: Snapshot, id: string): Promise<Answering | undefined> {
   const { chain } = await proxy.routing.resolve({ argument: { profile: proxy.settings.profile, slots, providers: catalog, requested_model: id } });
   const first = chain.find(({ provider, model }) => model === null || !isWithdrawn(catalog, provider, model));
   if (first === undefined || first.model === null) return undefined;
-  return listed[sources.findIndex(({ provider, model }) => provider === first.provider && model === first.model)] ?? { id: first.model, name: first.name! };
+  const model = listed[sources.findIndex(({ provider, model }) => provider === first.provider && model === first.model)] ?? { id: first.model, name: first.name! };
+  return { model, provider: first.provider! };
 }
 
 /**
@@ -91,13 +99,13 @@ async function answeringModel(proxy: Proxy, { slots, catalog, listed, sources }:
  * name it knows stands for here; C answers one no slot and no provider has a model for, or a malformed one, as unknown.
  */
 async function lookedUp(proxy: Proxy, response: ServerResponse, lookup: string, id: string | undefined, snapshot: Snapshot): Promise<void> {
-  const model = id === undefined ? undefined : await answeringModel(proxy, snapshot, id);
-  const argument = model === undefined ? { models: [], id: id ?? lookup } : { models: [model], id: model.id };
+  const answering = id === undefined ? undefined : await answeringModel(proxy, snapshot, id);
+  const argument = answering === undefined ? { models: [], providers: [], id: id ?? lookup } : { models: [answering.model], providers: [answering.provider], id: answering.model.id };
   written(response, await proxy.anthropic.model_lookup({ argument }));
 }
 
-async function listed(proxy: Proxy, response: ServerResponse, models: readonly CatalogModel[]): Promise<void> {
-  written(response, await proxy.anthropic.model_listing({ argument: { models } }));
+async function listed(proxy: Proxy, response: ServerResponse, { listed: models, sources }: Snapshot): Promise<void> {
+  written(response, await proxy.anthropic.model_listing({ argument: { models, providers: sources.map(({ provider }) => provider) } }));
 }
 
 /** A request the proxy answers itself, unless C sends it upstream as it came. */
@@ -130,7 +138,7 @@ async function requestOf(proxy: Proxy, { kind: route, model_id }: RouteAnswer, i
   const operations = proxy.enums.routing.forebay_operation;
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MESSAGES) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_MESSAGE);
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_COUNT_TOKENS) return decoded(proxy, incoming, body, response, operations.FOREBAY_OPERATION_COUNT_TOKENS);
-  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (snapshot) => listed(proxy, response, snapshot.listed));
+  if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LIST) return answeredHere(proxy, incoming, (snapshot) => listed(proxy, response, snapshot));
   if (route === kinds.FOREBAY_ANTHROPIC_ROUTE_MODEL_LOOKUP) {
     const id = modelIdOf(model_id!);
     return { ...answeredHere(proxy, incoming, (snapshot) => lookedUp(proxy, response, model_id!, id, snapshot)), model: id ?? null };
@@ -145,12 +153,12 @@ async function promptModels(proxy: Proxy, { operation }: Request, body: Buffer):
   return (await proxy.anthropic.prompt_models({ argument: { bytes: body } })).models;
 }
 
-async function routed(proxy: Proxy, incoming: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<void> {
+async function routed(proxy: Proxy, incoming: IncomingMessage, address: string | undefined, response: ServerResponse, signal: AbortSignal): Promise<void> {
   const body = await bodyOf(incoming, proxy.limits.max_request_bytes);
   const route = await proxy.anthropic.route_request({ argument: { method: incoming.method!, path: incoming.url!, has_body: body.length > 0 ? 1 : 0 } });
   const request = await requestOf(proxy, route, incoming, body, response);
   const { upstream, placeholderAuthorization } = proxy.settings;
-  const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, upstream, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
+  const through = { routing: proxy.routing, enums: proxy.enums.routing, anthropic: proxy.anthropic, http: proxy.http, upstream, address, placeholderAuthorization, keyHeaders: route.key_headers ?? [], writeLog: proxy.writeLog };
   const estimateTokens = async (): Promise<void> => written(response, await proxy.anthropic.estimate_tokens({ argument: { bytes: body } }));
   const models = await promptModels(proxy, request, body);
   const ownService = new OwnService({ through, incoming, body, response, signal, models }, proxy.ownMemory);
@@ -170,15 +178,27 @@ async function failed(proxy: Proxy, response: ServerResponse, error: unknown): P
   await envelope(proxy, response, failure.status, failure.reply_kind, failure.message);
 }
 
+const SERVICE_UNAVAILABLE = 503;
+
+/** @implNote A 403 would have Claude Code take the user's own login for refused, and a repeat would be kept back as well. */
+async function keptBack(proxy: Proxy, response: ServerResponse, { message }: NotMeantForUpstream): Promise<void> {
+  await envelope(proxy, response, SERVICE_UNAVAILABLE, proxy.enums.routing.forebay_reply_kind.FOREBAY_REPLY_API_ERROR, message, [{ name: "x-should-retry", value: "false" }]);
+}
+
+function answeredFailure(proxy: Proxy, incoming: IncomingMessage, response: ServerResponse, error: unknown): Promise<void> {
+  if (error instanceof BodyTooLarge) return tooLarge(proxy, incoming, response);
+  return error instanceof NotMeantForUpstream ? keptBack(proxy, response, error) : failed(proxy, response, error);
+}
+
 /** Answers one request to the proxy, asking C at every turn: the arrival, the route, the decode and each step. */
 export async function serve(proxy: Proxy, incoming: IncomingMessage, response: ServerResponse): Promise<void> {
   const signal = disconnectSignal(response);
+  const address = takenAddress(incoming);
   try {
     if (await answeredArrival(proxy, incoming, response)) return;
-    await routed(proxy, incoming, response, signal);
+    await routed(proxy, incoming, address, response, signal);
   } catch (error) {
     if (signal.aborted) return;
-    const answered = error instanceof BodyTooLarge ? tooLarge(proxy, incoming, response) : failed(proxy, response, error);
-    await answered.catch(() => response.destroy());
+    await answeredFailure(proxy, incoming, response, error).catch(() => response.destroy());
   }
 }

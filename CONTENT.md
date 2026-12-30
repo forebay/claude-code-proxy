@@ -36,8 +36,8 @@ every decision: whether a request is admitted, what it is, how its body reads, w
 when one fails and how each reply is written. The plugin holds only the I/O and the order of the calls.
 
 It reaches C only through its host: it consumes the `forebay.flow.0` and `anthropic` services and the `forebay.connector`
-capability by id through its context, and reads its settings and writes its log through `weivel.config` and
-`weivel.log`. It never loads a library itself.
+capability by id through its context, sends what goes upstream through `spisor.http.2`, and reads its settings and writes its
+log through `weivel.config` and `weivel.log`. It never loads a library itself.
 
 ## Structure
 
@@ -59,7 +59,9 @@ capability by id through its context, and reads its settings and writes its log 
 - `src/relay.ts`: a provider's stream through `anthropic.stream_encode`, one encoder per provider, and the error event
   C names when it fails after bytes went out; the stream is freed through the provider's `release_stream` when it
   offers one, a client going away included.
+- `src/meant-for.ts`: the header that names the address a window was started for, and whether a request may go to `upstream`.
 - `src/pass-through.ts`: the bytes `anthropic.own_service_body` answers, `routing.pass_through` and `reply_headers`, and `routing.failure` for an unreachable upstream.
+- `src/upstream-answer.ts`: one request over runtime's `spisor.http.2` and its answer, read chunk after chunk and released.
 - `src/own-service.ts`: a model set to the user's own login. It hands a good
   answer on as it comes, and holds a failed one back, its body unread, until C says who answers instead.
 - `src/catalog.ts`: the providers' models, kept by forebay-library's catalog object, which holds the rounds and the
@@ -176,6 +178,19 @@ what they asked for, and each window is told once, before the next answer of a p
 that ended is no such program: `spisor.session` tells the last eight secrets too, and one of them gets a 503 that says to close it
 and start again. A 403 would have Claude Code take the user's own login for refused.
 
+**A request goes upstream only where its window was started to send it.** `upstream` is read when the proxy starts, and the
+launch that let the user's own login through may have read another one since. So a launch has Claude Code send the address it
+went by in `x-claude-code-proxy-upstream`. The proxy takes the header off as the request comes, so no log and no service sees
+it, and compares it with its own `upstream` right before it would send the request there. When they differ, or a request carries a login of the user's own, whichever headers `routing.pass_through` calls secret,
+and no such header, nothing is sent: it is a 503 with `x-should-retry: false` that says to close every window and start again. A request with the
+placeholder needs no header, and one a provider serves is not asked for it.
+
+**The request goes out over `spisor.http.2`**, so it takes the proxy the environment names (`HTTPS_PROXY`, `ALL_PROXY`, not for
+a host in `NO_PROXY`), else the system's, and reaches no address but `upstream`. Its answer comes back as it was sent: every
+repeat of a header, the body still compressed, and a redirect as it is, which nobody follows. It may be silent for an hour, as
+while a model thinks. When Claude Code goes away the request ends with it, before the answer began too, and a stop of the proxy
+waits up to three seconds for the requests it ended.
+
 What this does not keep out: a program with the user's own rights, which can read the secret and the keys as well, and one
 that Claude Code starts, which inherits its variables. Claude Code shows the address in `/status`, and writes it to its debug
 file and, with its model discovery on, to its cache.
@@ -273,8 +288,9 @@ names. A stored model map goes under `routing.modelMap`, each slot a list of `{p
 each of those defaults by its dotted key, with its type, its layer (portable) and its label, which is what
 spisor-interface lists as the proxy's settings, those marked `advanced` below the port, the one its users may need.
 
-The proxy owns its placeholder. `frontDoor.placeholderAuthorization` names that setting, and spisor-host's runtime
-reads it when the proxy serves as Claude Code's front door, handing Claude Code the token after the loader standard's
+The proxy owns its placeholder. `frontDoor.placeholderAuthorization` names that setting. The run that
+serves the proxy as Claude Code's front door publishes its value in its ready record, as `frontDoor.authorization` beside the
+`address`, which is there without the session's secret, and the launch hands Claude Code the token after the loader standard's
 `authorizationPrefix` as `ANTHROPIC_AUTH_TOKEN`; so the value the proxy drops on a pass-through and the value Claude
 Code sends are one setting. `frontDoor.modelMap` names `routing.modelMap` the same way: the runtime hands Claude Code
 each stored slot's name to ask by, and its first model's to show, under the model variables the loader standard declares, so the

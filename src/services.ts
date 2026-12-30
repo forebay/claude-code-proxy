@@ -349,8 +349,9 @@ export interface Anthropic {
   stream_encode(input: { argument: StreamEncodeArgument }): Promise<Body>;
   stream_encode_finish(input: { argument: StreamEncodeArgument }): Promise<Body>;
   error_envelope(input: { argument: { reply_kind: number; message: string } }): Promise<Body>;
-  model_listing(input: { argument: { models: readonly CatalogModel[] } }): Promise<Body>;
-  model_lookup(input: { argument: { models: readonly CatalogModel[]; id: string } }): Promise<Body>;
+  /** `providers` names who provides each of `models`, in that order. */
+  model_listing(input: { argument: { models: readonly CatalogModel[]; providers: readonly string[] } }): Promise<Body>;
+  model_lookup(input: { argument: { models: readonly CatalogModel[]; providers: readonly string[]; id: string } }): Promise<Body>;
   rate_limit_reply(input: { argument: RateLimitArgument }): Promise<Reply>;
   estimate_tokens(input: { argument: { bytes: Uint8Array } }): Promise<Body>;
   reset_time(input: { argument: { headers: readonly Pair[]; now: number } }): Promise<{ has_reset_at: number; reset_at: number }>;
@@ -409,6 +410,28 @@ export interface Session {
   entry(input: Record<string, never>): Promise<SessionEntry>;
 }
 
+/** What a request goes out with: `redirects_answered` 1 hands a redirect back as the answer, `empty_body_sent` 1 sends a body of 0 bytes too. */
+export interface HttpRequest {
+  readonly url: string;
+  readonly method: string;
+  readonly body?: Uint8Array;
+  readonly header_lines: readonly string[];
+  readonly secret_header_lines: readonly string[];
+  readonly idle_milliseconds: number;
+  readonly cancel: Handle;
+  readonly redirects_answered: number;
+  readonly empty_body_sent: number;
+}
+
+/** runtime's http, one of the plugin's scope. */
+export interface Http {
+  open(input: { request: HttpRequest }): Promise<{ readonly status: number; readonly all_headers: readonly Pair[]; readonly body: Handle }>;
+  /** The next bytes, a symbol of the host's at the end of the body. */
+  read(input: { body: Handle }): Promise<{ readonly bytes: Uint8Array } | symbol>;
+  open_cancel(input: Record<string, never>): Promise<Handle>;
+  cancel(input: { cancel: Handle }): Promise<void>;
+}
+
 export interface Log {
   write(input: { level: number; message: string }): Promise<void>;
 }
@@ -423,7 +446,7 @@ export const ROUTING_ENUM_NAMES = {
   forebay_step_kind: ["FOREBAY_STEP_PASS_THROUGH", "FOREBAY_STEP_REFRESH_MODELS", "FOREBAY_STEP_CALL_PROVIDER", "FOREBAY_STEP_REPLY", "FOREBAY_STEP_END_STREAM", "FOREBAY_STEP_DONE", "FOREBAY_STEP_ESTIMATE_TOKENS", "FOREBAY_STEP_ANSWER_HERE", "FOREBAY_STEP_ASK_SESSION", "FOREBAY_STEP_CALL_OWN_SERVICE", "FOREBAY_STEP_ANSWER_OWN_SERVICE", "FOREBAY_STEP_LIST_ACCOUNTS", "FOREBAY_STEP_WAIT", "FOREBAY_STEP_READ_SERVERS"],
   forebay_operation: ["FOREBAY_OPERATION_MESSAGE", "FOREBAY_OPERATION_COUNT_TOKENS", "FOREBAY_OPERATION_OTHER_PROMPT", "FOREBAY_OPERATION_ANSWERED_HERE"],
   forebay_report_kind: ["FOREBAY_REPORT_RESPONSE", "FOREBAY_REPORT_STREAMED", "FOREBAY_REPORT_STREAM_FAILED", "FOREBAY_REPORT_THROWN", "FOREBAY_REPORT_FAILURE", "FOREBAY_REPORT_UNASKED", "FOREBAY_REPORT_ACCOUNTS", "FOREBAY_REPORT_WAITED"],
-  forebay_reply_kind: ["FOREBAY_REPLY_PROVIDER_FAILURE", "FOREBAY_REPLY_RATE_LIMITED"],
+  forebay_reply_kind: ["FOREBAY_REPLY_API_ERROR", "FOREBAY_REPLY_PROVIDER_FAILURE", "FOREBAY_REPLY_RATE_LIMITED"],
   forebay_failure_reason: ["FOREBAY_UPSTREAM_UNREACHABLE", "FOREBAY_REQUEST_FAILED"],
   forebay_log_level: ["FOREBAY_LOG_WARN"],
   forebay_catalog_event_kind: ["FOREBAY_CATALOG_READ", "FOREBAY_CATALOG_NO_MODEL", "FOREBAY_CATALOG_ANSWERED", "FOREBAY_CATALOG_TIMER", "FOREBAY_CATALOG_MODEL_GONE"],

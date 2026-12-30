@@ -6,8 +6,9 @@ import { Catalog } from "./catalog.js";
 import { messageOf } from "./error-message.js";
 import { OwnMemory } from "./own-memory.js";
 import { serve, type Proxy } from "./serve.js";
-import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, CONNECTOR_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Log, type LogLine, type Connector, type Routing, type Session, type SessionPlan } from "./services.js";
+import { ANTHROPIC_ENUM_NAMES, LOG_ENUM_NAMES, CONNECTOR_ENUM_NAMES, ROUTING_ENUM_NAMES, type Anthropic, type Config, type Enums, type Http, type Log, type LogLine, type Connector, type Routing, type Session, type SessionPlan } from "./services.js";
 import { Strangers } from "./strangers.js";
+import { settledWithin } from "./one-at-a-time.js";
 import { ServedRecord } from "./served-record.js";
 import { modelMapReader, readSettings, type ProxySettings } from "./settings.js";
 
@@ -15,7 +16,7 @@ const CONNECTOR_CAPABILITY = "forebay.connector";
 
 /** The file of the plugin's own in which C keeps who served a model. */
 const SERVED_FILE = "served.json";
-/** How long a stop waits for that file. */
+/** How long a stop waits for that file, and before it for the requests it ended. */
 const STOP_MILLISECONDS = 3000;
 
 interface Running {
@@ -24,6 +25,7 @@ interface Running {
   readonly servedRecord: ServedRecord;
   readonly unwatch: () => void;
   readonly strangers: Strangers;
+  readonly serving: ReadonlySet<Promise<void>>;
 }
 
 /**
@@ -131,6 +133,7 @@ function switchedOffReader(session: Session, warn: (message: string) => void): (
 async function started(context: PluginContext): Promise<Running> {
   const routing = required<Routing>(context, "forebay.flow.0");
   const anthropic = required<Anthropic>(context, "anthropic");
+  const http = required<Http>(context, "spisor.http.2");
   const log = required<Log>(context, "weivel.log");
   const session = required<Session>(context, "spisor.session");
   const enums = enumsOf(context, { routing, anthropic, log });
@@ -146,8 +149,12 @@ async function started(context: PluginContext): Promise<Running> {
   if (providers().length > 0) catalog.noticed();
   const unwatch = context.capabilities.watch(connectorType, () => catalog.noticed());
   const servedRecord = await ServedRecord.opened(routing, join(folder, SERVED_FILE), warn);
-  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, enums, settings, port: 0, limits, catalog, servedRecord, ownMemory: new OwnMemory(), sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
-  const server = createServer((incoming, response) => void serve(proxy, incoming, response));
+  const proxy: { -readonly [Key in keyof Proxy]: Proxy[Key] } = { routing, anthropic, http, enums, settings, port: 0, limits, catalog, servedRecord, ownMemory: new OwnMemory(), sessionPlan: () => planOf(session, catalog), entry: () => session.entry({}), strangers: new Strangers(warn), writeLog };
+  const serving = new Set<Promise<void>>();
+  const server = createServer((incoming, response) => {
+    const served = serve(proxy, incoming, response).finally(() => serving.delete(served));
+    serving.add(served);
+  });
   try {
     await refusalAsError(proxy.entry());
     proxy.port = await listening(routing, settings, server);
@@ -157,9 +164,10 @@ async function started(context: PluginContext): Promise<Running> {
     await servedRecord.release(STOP_MILLISECONDS);
     throw error;
   }
-  return { server, catalog, unwatch, strangers: proxy.strangers, servedRecord };
+  return { server, catalog, unwatch, strangers: proxy.strangers, servedRecord, serving };
 }
 
+/** @implNote A request that was ended still holds C's objects until its waiting call answered. */
 async function stopped(stopping: Running): Promise<void> {
   stopping.unwatch();
   await stopping.catalog.release();
@@ -168,6 +176,7 @@ async function stopped(stopping: Running): Promise<void> {
     stopping.server.close(() => resolve());
     stopping.server.closeAllConnections();
   });
+  await settledWithin(Promise.allSettled(stopping.serving), STOP_MILLISECONDS);
   await stopping.servedRecord.release(STOP_MILLISECONDS);
 }
 

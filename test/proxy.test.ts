@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -304,7 +305,7 @@ async function started(installs: readonly Install[], prepared: (home: Home) => v
     warn: (message: string) => logged.push({ level: "warn", message }),
     error: (message: string) => logged.push({ level: "error", message }),
   };
-  askedWith((installs[0]!.settings.proxy as { port: number }).port, () => entryOf(home));
+  askedWith((installs[0]!.settings.proxy as { port: number }).port, () => entryOf(home), String(installs[0]!.settings.upstream));
   const host = await startHost({ hostLibraryPath: home.runtime, arguments: [LANGUAGE, HOST_ID], log });
   const run = { home, host, logged };
   running.push(run);
@@ -783,7 +784,7 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const health = await sent(port, { method: "GET", path: "/health" });
 
     expect(listed.status).toBe(200);
-    expect(JSON.parse(listed.body)).toMatchObject({ data: [{ id: MODEL, display_name: MODEL }], first_id: MODEL, has_more: false });
+    expect(JSON.parse(listed.body)).toMatchObject({ data: [{ id: MODEL, display_name: MODEL, provider: "alpha" }], first_id: MODEL, has_more: false });
     expect(health).toMatchObject({ status: 200, body: "ok" });
     expect(upstream.received).toHaveLength(0);
   }, RUN_BOUND);
@@ -799,8 +800,8 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
     const listed = await sent(port, { method: "GET", path: "/v1/models" });
     const looked = await sent(port, { method: "GET", path: `/v1/models/${MODEL}` });
 
-    const silent = { type: "model", id: MODEL, display_name: MODEL, created_at: expect.any(String), ...sizes };
-    expect(JSON.parse(listed.body).data).toEqual([silent, expect.objectContaining({ id: "small", max_input_tokens: 32_768, max_tokens: 4_096 })]);
+    const silent = { type: "model", id: MODEL, display_name: MODEL, created_at: expect.any(String), ...sizes, provider: "alpha" };
+    expect(JSON.parse(listed.body).data).toEqual([silent, expect.objectContaining({ id: "small", max_input_tokens: 32_768, max_tokens: 4_096, provider: "beta" })]);
     expect(JSON.parse(looked.body)).toEqual(silent);
   }, RUN_BOUND);
 
@@ -846,6 +847,142 @@ describe("claude-code-proxy under the host program, over runtime in a temporary 
       fix: "fix or disable claude-code-proxy",
     });
     expect(readyRecord(run.home).refused).toContain("or choose a free one as proxy.port with claude-code-loader loader settings");
+  }, RUN_BOUND);
+});
+
+/** A proxy that refuses every tunnel, answering which hosts it was asked for. */
+async function refusingTunnels(): Promise<{ readonly url: string; readonly asked: string[] }> {
+  const asked: string[] = [];
+  const server = createServer((socket) => {
+    socket.on("error", () => undefined);
+    socket.once("data", (head) => {
+      asked.push(head.toString("latin1").split("\r\n")[0]!);
+      socket.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+    });
+  });
+  blockers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, asked };
+}
+
+describe("an answer of the upstream", () => {
+  const PROFILE = { method: "GET", path: "/api/oauth/profile" };
+
+  /** The proxy alone, which sends every request upstream. */
+  async function bare(settings: Record<string, unknown> = NOTHING_CHOSEN): Promise<number> {
+    const port = await freePort();
+    await started([proxyInstall(port, settings)]);
+    return port;
+  }
+
+  it("is handed on with every repeat of a name, each byte of a value and its body as it was sent", async () => {
+    const port = await bare();
+    const body = gzipSync("compressed");
+    upstream.answersWith((response) => {
+      response.writeHead(200, { "set-cookie": ["a=1", "b=2"], "x-name": Buffer.from("zo\u00eb", "utf8").toString("latin1"), "content-encoding": "gzip", "content-length": String(body.length) });
+      response.end(body);
+    });
+
+    const answer = await sent(port, PROFILE);
+
+    expect(answer.headers).toMatchObject({ "set-cookie": ["a=1", "b=2"], "content-encoding": "gzip", "content-length": String(body.length) });
+    expect(Buffer.from(String(answer.headers["x-name"]), "latin1").toString("utf8")).toBe("zo\u00eb");
+    expect(answer.body).toBe(body.toString("utf8"));
+  }, RUN_BOUND);
+
+  it("is handed on when it is a redirect, which nobody follows", async () => {
+    const port = await bare();
+    upstream.answersWith((response) => {
+      response.writeHead(307, { location: "/elsewhere" });
+      response.end();
+    });
+
+    expect(await sent(port, PROFILE)).toMatchObject({ status: 307, headers: { location: "/elsewhere" } });
+    expect(upstream.received).toHaveLength(1);
+  }, RUN_BOUND);
+
+  it.each([
+    ["before it began", (_response: ServerResponse): void => undefined],
+    ["in the middle of it", (response: ServerResponse): void => void response.writeHead(200).write("begun")],
+  ])("is ended at the upstream once the client goes away %s", async (_when, begin) => {
+    const port = await bare();
+    const ended = new Promise<void>((resolve) => {
+      upstream.answersWith((response) => {
+        response.once("close", () => resolve());
+        begin(response);
+      });
+    });
+
+    const request = pending(port, PROFILE);
+    await vi.waitFor(() => expect(upstream.received).toHaveLength(1), ANSWER_BOUND);
+    await waited(200);
+    await request.abandon();
+
+    await ended;
+  }, RUN_BOUND);
+
+  it("is broken off for the client when it breaks off", async () => {
+    const port = await bare();
+    upstream.answersWith((response) => {
+      response.writeHead(200, { "content-length": "100" });
+      response.write("begun", () => response.destroy());
+    });
+
+    await expect(sent(port, PROFILE)).rejects.toThrow();
+  }, RUN_BOUND);
+
+  it("is asked for through the proxy the environment names", async () => {
+    const proxy = await refusingTunnels();
+    vi.stubEnv("HTTPS_PROXY", proxy.url);
+    vi.stubEnv("NO_PROXY", "");
+    try {
+      const port = await bare({ ...NOTHING_CHOSEN, upstream: "https://upstream.invalid" });
+
+      const answer = await sent(port, PROFILE);
+      expect(answer.status).toBe(502);
+      expect(answer.body).toContain(`the proxy ${proxy.url}, named in the variable HTTPS_PROXY, refused`);
+      expect(proxy.asked).toEqual(["CONNECT upstream.invalid:443 HTTP/1.1"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, RUN_BOUND);
+
+  it("says how a host in its own letters is written, when a setting names one", async () => {
+    const port = await bare({ ...NOTHING_CHOSEN, upstream: "https://b\u00fccher.invalid" });
+
+    const answer = await sent(port, { ...PROFILE, address: "https://b%C3%BCcher.invalid" });
+
+    expect(answer.status).toBe(502);
+    expect(answer.body).toContain("if https://xn--bcher-kva.invalid:443 is the server a setting names, write its host there in that form");
+  }, RUN_BOUND);
+
+  it("never repeats a login an upstream holds, which it refuses", async () => {
+    const port = await bare({ ...NOTHING_CHOSEN, upstream: "http://someone:hidden@upstream.invalid" });
+
+    const answer = await sent(port, PROFILE);
+
+    expect(answer.status).toBe(500);
+    expect(answer.body).toContain("the setting upstream holds no absolute http or https URL without a login");
+    expect(answer.body).not.toMatch(/someone|hidden/);
+  }, RUN_BOUND);
+
+  it("may be silent for forty requests at once while a file is read and another is answered", async () => {
+    const port = await bare();
+    const silent: ServerResponse[] = [];
+    upstream.answersWith((response, { url }) => {
+      if (url === "/quick") response.end("quick");
+      else silent.push(response.writeHead(200));
+    });
+    const waiting = Array.from({ length: 40 }, () => pending(port, PROFILE));
+    try {
+      await vi.waitFor(() => expect(silent).toHaveLength(40), ANSWER_BOUND);
+      const begun = Date.now();
+      await readFile(join(REPOSITORY, "plugin.json"));
+      expect((await sent(port, { method: "GET", path: "/quick" })).body).toBe("quick");
+      expect(Date.now() - begun).toBeLessThan(2_000);
+    } finally {
+      await Promise.all(waiting.map((request) => request.abandon()));
+    }
   }, RUN_BOUND);
 });
 
@@ -1226,13 +1363,22 @@ describe("what the proxy sends upstream", () => {
     await started([proxyInstall(port, NOTHING_CHOSEN)]);
     const login = { authorization: "Bearer the-users-own", cookie: "a=b; c=d", "x-api-key": "the-users-key" };
 
-    for (const method of ["POST", "DELETE"]) expect((await sent(port, { method, path: "/v1/messages", headers: { ...login, ...framing }, body })).status).toBe(200);
+    for (const method of ["POST", "PATCH", "DELETE"]) expect((await sent(port, { method, path: "/v1/messages", headers: { ...login, ...framing }, body })).status).toBe(200);
 
-    expect(upstream.received.map(({ body: arrived }) => arrived === body)).toEqual([true, true]);
+    expect(upstream.received.map(({ body: arrived }) => arrived === body)).toEqual([true, true, true]);
     for (const { headers } of upstream.received) {
       expect(headers).toMatchObject({ ...login, "content-length": String(body.length), host: new URL(upstream.url).host });
       expect(headers["transfer-encoding"]).toBeUndefined();
     }
+  }, RUN_BOUND);
+
+  it("is a DELETE without a body and a length", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, NOTHING_CHOSEN)]);
+
+    expect((await sent(port, { method: "DELETE", path: "/v1/messages" })).status).toBe(200);
+
+    expect(upstream.received.map(({ body, headers }) => [body, headers["content-length"], headers["transfer-encoding"]])).toEqual([["", undefined, undefined]]);
   }, RUN_BOUND);
 
   it("is no body of a GET or a HEAD, which goes without one", async () => {
@@ -1936,8 +2082,8 @@ describe("a model that two providers offer", () => {
 
     const listed = await sent(port, { method: "GET", path: "/v1/models" });
 
-    const alpha = expect.objectContaining({ id: `alpha:${MODEL}`, max_input_tokens: 1_000_000, max_tokens: 64_000 });
-    const beta = expect.objectContaining({ id: `beta:${MODEL}`, max_input_tokens: 200_000, max_tokens: 8_000 });
+    const alpha = expect.objectContaining({ id: `alpha:${MODEL}`, max_input_tokens: 1_000_000, max_tokens: 64_000, provider: "alpha" });
+    const beta = expect.objectContaining({ id: `beta:${MODEL}`, max_input_tokens: 200_000, max_tokens: 8_000, provider: "beta" });
     expect(JSON.parse(listed.body).data).toEqual([alpha, beta]);
     expect([await lookedUp(`alpha:${MODEL}`), await lookedUp(`beta:${MODEL}`)]).toEqual([alpha, beta]);
     for (const provider of ["beta", "alpha"]) expect(served(await sent(port, { path: "/v1/messages", body: asking(`${provider}:${MODEL}`) }))).toBe(`served by ${provider}`);
@@ -2219,6 +2365,90 @@ describe("two plugins that go by one provider name", () => {
   }, RUN_BOUND);
 });
 
+describe("a window that was started for another address than the proxy sends to", () => {
+  const KEPT_BACK = "claude-code-proxy kept your request back: this window was not started for the address the proxy sends it to. Close every window of Claude Code and start again.";
+  const ELSEWHERE = "https://models.example/v1";
+  const PLACEHOLDER = { authorization: "Bearer sk-ant-loader-proxy" };
+  const OWN_KEY = { "x-api-key": "sk-ant-own-key" };
+  const PROFILE = { method: "GET", path: "/api/oauth/profile" };
+  const PROMPT = { path: "/v1/messages", body: OWN_BODY };
+
+  function expectKeptBack(answer: Answer): void {
+    expect(answer).toMatchObject({ status: 503, headers: { "x-should-retry": "false" } });
+    expect(JSON.parse(answer.body)).toEqual({ type: "error", error: { type: "api_error", message: KEPT_BACK } });
+  }
+
+  it.each([
+    ["with nothing chosen", {}],
+    ["for a model set to the own login, before a provider", chained({ opus: [OWN_LOGIN, ALPHA] })],
+  ])("has no request sent on, %s, and none that carries a login and names no address", async (_when, chosen) => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, { ...NOTHING_CHOSEN, ...chosen }), providerInstall("alpha", "plain")]);
+    for (const what of [PROMPT, PROFILE]) {
+      for (const headers of [LOGIN, OWN_KEY]) {
+        for (const address of [ELSEWHERE, `${upstream.url}/`, "", null]) expectKeptBack(await sent(port, { ...what, headers, address }));
+      }
+    }
+    expectKeptBack(await sent(port, { ...PROFILE, headers: PLACEHOLDER, address: ELSEWHERE }));
+    expect(upstream.received).toEqual([]);
+    expect(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledTokens).toEqual([]);
+    await run.host.stop();
+    expect(loggedIn(run.home)).not.toContain(ELSEWHERE);
+  }, RUN_BOUND);
+
+  it.each([
+    ["alone", {}],
+    ["beside the placeholder", PLACEHOLDER],
+  ])("has no cookie sent on where it names no address, %s", async (_how, beside) => {
+    const port = await freePort();
+    await started([proxyInstall(port, NOTHING_CHOSEN)]);
+    const cookie = { ...beside, cookie: "session=the-users-own" };
+    for (const what of [PROMPT, PROFILE, { path: "/v1/anything/new", body: "{}" }]) expectKeptBack(await sent(port, { ...what, headers: cookie, address: null }));
+    expect(upstream.received).toEqual([]);
+    expect((await sent(port, { ...PROFILE, headers: cookie })).headers["x-upstream"]).toBe("fake");
+    expect(upstream.received[0]!.headers.cookie).toBe("session=the-users-own");
+  }, RUN_BOUND);
+
+  it("needs no address without a login of its own, and is served by a provider, whom nothing of it reaches", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port), providerInstall("alpha", "as-asked")]);
+    expect((await sent(port, { ...PROFILE, headers: PLACEHOLDER, address: null })).headers["x-upstream"]).toBe("fake");
+    expect((await sent(port, { path: "/v1/messages", headers: LOGIN, body: MESSAGES, address: ELSEWHERE })).status).toBe(200);
+    expect(JSON.stringify(run.host.service<CallProbe>("alpha", "alpha:probe")!.handledHeaders)).not.toContain("upstream");
+  }, RUN_BOUND);
+
+  it("is told apart by the address as a header carries it, which goes no further", async () => {
+    const port = await freePort();
+    await started([proxyInstall(port, { ...NOTHING_CHOSEN, upstream: `${upstream.url}/a b/\u00e9` })]);
+    expect((await sent(port, { ...PROMPT, headers: LOGIN, address: `${upstream.url}/a%20b/%C3%A9` })).headers["x-upstream"]).toBe("fake");
+    expect(upstream.received[0]!.url).toBe(`/a%20b/%C3%A9${PROMPT.path}`);
+    expect(Object.keys(upstream.received[0]!.headers).filter((name) => name.includes("upstream"))).toEqual([]);
+  }, RUN_BOUND);
+
+  it("has the address it names go nowhere, however often and in whatever case it is sent", async () => {
+    const port = await freePort();
+    const run = await started([proxyInstall(port, chained({ opus: [OWN_LOGIN], sonnet: [ALPHA] })), providerInstall("alpha", "as-asked")]);
+    const name = "x-claude-code-proxy-upstream";
+    const right = upstream.url;
+    const ways: Record<string, string | string[]>[] = [
+      { [name]: right }, { [name.toUpperCase()]: right }, { "X-Claude-Code-Proxy-Upstream": right },
+      { [name]: "" }, { [name]: [right, right] }, { [name]: [right, ELSEWHERE] }, { "X-Claude-Code-Proxy-Upstream": ["", right] },
+    ];
+    const statuses: number[] = [];
+    for (const way of ways) {
+      for (const what of [PROMPT, PROFILE]) statuses.push((await sent(port, { ...what, headers: { ...LOGIN, ...way }, address: null })).status);
+      expect((await sent(port, { path: "/v1/messages", headers: { ...LOGIN, ...way }, body: MESSAGES, address: null })).status).toBe(200);
+      const { status } = await sent(port, { ...PROMPT, path: `/${"0".repeat(64)}${PROMPT.path}`, headers: { ...LOGIN, ...way }, isStranger: true });
+      expect(status).toBe(403);
+    }
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 503, 503, 503, 503, 503, 503, 503, 503]);
+    expect(upstream.received).toHaveLength(6);
+    const handled = run.host.service<CallProbe>("alpha", "alpha:probe")!.handledHeaders;
+    expect(handled).toHaveLength(ways.length);
+    expect(JSON.stringify([upstream.received.map(({ headers }) => headers), handled]).toLowerCase()).not.toContain(name);
+  }, RUN_BOUND);
+});
+
 describe("a window left over from a session that ended", () => {
   it("is told to close, never with an answer that reads as a refused login, and no other window hears of it", async () => {
     const port = await freePort();
@@ -2287,8 +2517,16 @@ describe("a program that does not know the session's address", () => {
     expect(JSON.stringify([answers, upstream.received])).not.toContain(secret);
     const record = readFileSync(join(run.home.processes, `${HOST_ID}.ready.json`), "utf8");
     await run.host.stop();
-    expect(record + loggedIn(run.home) + JSON.stringify(run.logged)).not.toContain(secret);
-    expect(JSON.parse(record)).toMatchObject({ asksEntry: true, environment: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}` } });
+    expect(record + loggedIn(run.home) + JSON.stringify(run.logged)).not.toMatch(new RegExp(`${secret}|the-users-own`));
+    expect(JSON.parse(record)).toEqual({
+      format: 1,
+      pid: process.pid,
+      started: expect.any(Number),
+      publishedAt: expect.any(Number),
+      publishedAwake: expect.any(Number),
+      asksEntry: true,
+      frontDoor: { address: `http://127.0.0.1:${port}`, authorization: "Bearer sk-ant-loader-proxy", authorizationSetting: "proxy.placeholderAuthorization" },
+    });
   }, RUN_BOUND);
 
   it("does not get in when the front door is started again, which the session's windows do", async () => {
