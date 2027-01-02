@@ -1,0 +1,76 @@
+{
+  "jobs": {
+    "change": {
+      "on": {
+        "push": [
+          "any"
+        ],
+        "pull": true,
+        "manual": true
+      },
+      "does": "check"
+    },
+    "test": {
+      "on": {
+        "push": [
+          "any"
+        ],
+        "pull": true,
+        "manual": true
+      },
+      "needs": [
+        "change"
+      ],
+      "systems": [
+        "linux-x64",
+        "windows-x64",
+        "macos-arm64"
+      ],
+      "minutes": 60,
+      "siblings": true,
+      "tools": {
+        "node": "24.23.0",
+        "cmake": "4.4.4"
+      },
+      "run": [
+        [
+          "npm",
+          "ci",
+          "--prefix",
+          "siblings/typescript"
+        ],
+        [
+          "npm",
+          "run",
+          "build",
+          "--prefix",
+          "siblings/typescript"
+        ],
+        [
+          "npm",
+          "ci"
+        ],
+        [
+          "npm",
+          "run",
+          "build"
+        ],
+        [
+          "npm",
+          "test"
+        ]
+      ]
+    },
+    "numbers": {
+      "on": {
+        "push": [
+          "any"
+        ],
+        "pull": true,
+        "manual": true
+      },
+      "history": true,
+      "use": "numbers"
+    }
+  }
+}
