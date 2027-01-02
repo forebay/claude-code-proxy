@@ -27,7 +27,13 @@
       "minutes": 60,
       "siblings": true,
       "tools": { "node": "24.23.0", "cmake": "4.4.4" },
-      "run": [["npm", "ci"], ["npm", "run", "build"], ["npm", "test"]]
+      "run": [
+        ["npm", "ci", "--prefix", "siblings/typescript"],
+        ["npm", "run", "build", "--prefix", "siblings/typescript"],
+        ["npm", "ci"],
+        ["npm", "run", "build"],
+        ["npm", "test"]
+      ]
     },
     "numbers": {
       "on": { "push": ["any"], "pull": true, "manual": true },
