@@ -4,5 +4,7 @@ program claude-code-proxy 4.0.1 58d51e223e07cb55578d50938a90b857d49dc54a plugin.
 
 # No program is built from these.
 without * .github
+without * ci.json
+without * ci.resolved.json
 without * CONTENT.md
 without * test

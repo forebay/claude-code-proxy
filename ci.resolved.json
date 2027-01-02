@@ -1,0 +1,27 @@
+{
+  "format": 1,
+  "from": "69b59f2629b7dcc043d83c1efc9eaefa12198910211ebd5d45332022b15d8b42",
+  "jobs": {
+    "numbers": {
+      "run": [
+        ["cmake","-DREPOSITORY=.","-P",{"source":".github/actions/released-numbers/check.cmake"}]
+      ],
+      "minutes": 10,
+      "tools": {
+        "cmake": "4.4.4"
+      }
+    },
+    "readme": {
+      "run": [
+        ["node",{"source":".github/actions/generate-readme/generate-readme.ts"},"--offline","--repository","forebay/claude-code-proxy","--output","README.md"]
+      ],
+      "writes": [
+        "README.md"
+      ],
+      "minutes": 10,
+      "tools": {
+        "node": "24.23.0"
+      }
+    }
+  }
+}
